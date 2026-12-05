@@ -4,7 +4,7 @@ from django.core.cache import cache
 from django.utils import timezone
 from django.conf import settings
 from django.db import transaction
-from .models import Conversation, Message, ConversationConfig, LLMTask, ChatUserDefault
+from .models import Conversation, Message, ConversationConfig, LLMTask, ChatUserDefault, ChatSetting
 from .tasks import create_llm_task, update_task_status
 from apps.llm_config.models import LLMProvider
 from .tool_service import ToolManager
@@ -42,6 +42,105 @@ INHERITABLE_CONFIG_FIELDS = (
     'web_search_enabled', 'tavily_search_enabled', 'tools_enabled',
     'thinking_enabled', 'safety_check_enabled',
 )
+
+
+# ---------- 配置白名单与出厂默认值 ----------
+
+# 允许前端修改并落库的字段白名单（rev 不在其中，由服务端自增）
+CONFIG_FIELDS = (
+    'model_name', 'temperature', 'max_tokens', 'top_p',
+    'presence_penalty', 'frequency_penalty',
+    'web_search_enabled', 'tavily_search_enabled', 'tools_enabled',
+    'thinking_enabled', 'safety_check_enabled',
+)
+
+# 「恢复默认设置」用的出厂值：对齐 DeepSeek 网页端 / API 的默认行为。
+# 可在 ChatSetting(key='chat_factory_defaults') 里覆盖，不用改代码。
+DEFAULT_PARAMS = {
+    'temperature': 1.0,
+    'top_p': 1.0,
+    'presence_penalty': 0.0,
+    'frequency_penalty': 0.0,
+    'max_tokens': 8192,
+    'web_search_enabled': False,
+    'tavily_search_enabled': False,
+    'tools_enabled': False,
+    'thinking_enabled': False,
+    'safety_check_enabled': False,
+}
+
+FACTORY_DEFAULTS_KEY='chat_f...ults'
+
+
+def get_factory_defaults():
+    """出厂默认参数：优先读 ChatSetting，读不到或格式非法则用代码内置常量。"""
+    raw = None
+    try:
+        raw = ChatSetting.objects.filter(pk=FACTORY_DEFAULTS_KEY).values_list('value', flat=True).first()
+    except Exception:
+        logger.exception('读取 ChatSetting(%s) 失败，使用内置出厂默认值', FACTORY_DEFAULTS_KEY)
+
+    if not raw:
+        return dict(DEFAULT_PARAMS)
+
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning('ChatSetting(%s) 不是合法 JSON，已回退内置出厂默认值', FACTORY_DEFAULTS_KEY)
+        return dict(DEFAULT_PARAMS)
+
+    merged = dict(DEFAULT_PARAMS)
+    if isinstance(data, dict):
+        for key in DEFAULT_PARAMS:
+            if key in data:
+                merged[key] = data[key]
+    return merged
+
+
+def config_to_dict(config):
+    """ConversationConfig -> 前端用的 dict（含 rev）。"""
+    data = {field: getattr(config, field) for field in CONFIG_FIELDS}
+    data['rev'] = config.rev
+    return data
+
+
+def normalize_config_values(values):
+    """收敛配置：原生联网与 Tavily 互斥；模型不支持的能力强制关闭。"""
+    values = dict(values)
+
+    if values.get('web_search_enabled') and values.get('tavily_search_enabled'):
+        values['tavily_search_enabled'] = False
+
+    model_name = values.get('model_name')
+    if not model_name:
+        return values
+
+    try:
+        provider = get_provider_by_model(model_name)
+        cfg = (provider.model_config or {}).get(model_name) or {}
+    except Exception:
+        logger.exception('解析模型 %s 的能力位失败，跳过能力位门禁', model_name)
+        return values
+
+    if not cfg.get('native_web_search'):
+        values['web_search_enabled'] = False
+    if not cfg.get('tavily_search'):
+        values['tavily_search_enabled'] = False
+    if not cfg.get('thinking'):
+        values['thinking_enabled'] = False
+    if not cfg.get('tool_calls'):
+        values['tools_enabled'] = False
+    return values
+
+
+def _sync_user_default(uid, config_dict):
+    """last-used wins：把当前配置写成用户默认，供新会话继承。失败不影响主流程。"""
+    payload = {k: v for k, v in config_dict.items() if k != 'rev'}
+    try:
+        ChatUserDefault.objects.update_or_create(uid_id=uid, defaults={'config': payload})
+    except Exception:
+        logger.exception('同步用户 %s 的默认配置失败（不影响本次保存）', uid)
+
 
 
 def pick_default_model(provider):
@@ -90,7 +189,9 @@ def create_conversation(uid):
     except Exception:
         logger.exception('获取默认 provider 失败，新会话使用兜底模型 %s', DEFAULT_CHAT_MODEL)
 
-    fields = {'model_name': pick_default_model(provider) if provider else DEFAULT_CHAT_MODEL}
+    # 起始值 = 出厂默认（suadmin 可改），再叠加用户上次用过的配置
+    fields = get_factory_defaults()
+    fields['model_name'] = pick_default_model(provider) if provider else DEFAULT_CHAT_MODEL
 
     try:
         preset = ChatUserDefault.objects.get(uid_id=uid)
@@ -109,10 +210,13 @@ def create_conversation(uid):
                 logger.info('用户 %s 的默认模型 %s 已不可用，新会话回落为 %s', uid, preset_model, resolved)
             fields['model_name'] = resolved
 
+    fields = normalize_config_values(fields)
+
     with transaction.atomic():
         conv = Conversation.objects.create(uid_id=uid, title='新对话')
         ConversationConfig.objects.create(conversation=conv, **fields)
     return conv
+
 
 
 def get_conversations(uid):
@@ -143,39 +247,70 @@ def delete_conversation(conversation_id, uid):
     return True
 
 def get_config(conversation_id, uid):
+    """会话配置（含 rev，前端据此做乐观锁保存）。"""
     try:
         conv = Conversation.objects.get(id=conversation_id, uid_id=uid, is_deleted=False)
     except Conversation.DoesNotExist:
         return None
     try:
         config = ConversationConfig.objects.get(conversation=conv)
-        return {
-            'model_name': config.model_name,
-            'temperature': config.temperature,
-            'max_tokens': config.max_tokens,
-            'top_p': config.top_p,
-            'presence_penalty': config.presence_penalty,
-            'frequency_penalty': config.frequency_penalty,
-            'web_search_enabled': config.web_search_enabled,
-            'tavily_search_enabled': config.tavily_search_enabled,
-            'tools_enabled': config.tools_enabled,
-        }
     except ConversationConfig.DoesNotExist:
         return None
+    return config_to_dict(config)
 
-def update_config(conversation_id, uid, **kwargs):
+
+def update_config(conversation_id, uid, patch, rev=None, sync_default=True):
+    """按 patch 更新会话配置，带乐观锁。
+
+    返回 (status, payload)：
+      ('ok',        {'rev': N, 'config': {...}})
+      ('not_found', None)
+      ('conflict',  {'rev': 当前值, 'config': {...}})   ← 前端据此刷新面板
+    """
     conv = Conversation.objects.filter(id=conversation_id, uid_id=uid, is_deleted=False).first()
     if not conv:
-        return False
-    config, _ = ConversationConfig.objects.get_or_create(conversation=conv)
-    allowed_fields = ['model_name', 'temperature', 'max_tokens', 'top_p', 
-                      'presence_penalty', 'frequency_penalty', 'web_search_enabled',
-                      'tavily_search_enabled', 'tools_enabled']
-    for field, value in kwargs.items():
-        if field in allowed_fields:
-            setattr(config, field, value)
-    config.save()
-    return True
+        return 'not_found', None
+
+    patch = {k: v for k, v in (patch or {}).items() if k in CONFIG_FIELDS}
+
+    with transaction.atomic():
+        config, _ = ConversationConfig.objects.select_for_update().get_or_create(conversation=conv)
+
+        if rev is not None:
+            try:
+                rev_int = int(rev)
+            except (TypeError, ValueError):
+                rev_int = None
+            if rev_int is not None and rev_int != config.rev:
+                return 'conflict', {'rev': config.rev, 'config': config_to_dict(config)}
+
+        merged = config_to_dict(config)
+        merged.update(patch)
+
+        # 模型名也走一次回落解析，避免把已下线的名字存进库
+        try:
+            _, merged['model_name'], _ = resolve_model_name(merged['model_name'])
+        except Exception:
+            logger.exception('更新配置时解析模型名失败，保留原值')
+
+        merged = normalize_config_values(merged)
+
+        for field in CONFIG_FIELDS:
+            setattr(config, field, merged[field])
+        config.rev += 1
+        config.save()
+
+        result = {'rev': config.rev, 'config': config_to_dict(config)}
+
+    if sync_default:
+        _sync_user_default(uid, result['config'])
+    return 'ok', result
+
+
+def reset_config(conversation_id, uid):
+    """恢复出厂默认参数（不重置模型，模型由用户自己选）。"""
+    return update_config(conversation_id, uid, get_factory_defaults(), rev=None, sync_default=True)
+
 
 def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=False):
     try:

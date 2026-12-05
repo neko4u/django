@@ -61,6 +61,25 @@ def send_message(request, conversation_id):
         return JsonResponse({'error': '消息不能为空'}, status=400)
     uid = request.session['info']['uid']
 
+    # 发送时带上未落盘的配置改动：同一请求内先落库再生成，保证「用了什么 = 存了什么」
+    config_patch = body.get('config_patch')
+    if isinstance(config_patch, dict) and config_patch:
+        perm_error = _patch_permission_error(uid, config_patch)
+        if perm_error:
+            return perm_error
+        save_status, save_payload = services.update_config(
+            conversation_id, uid, config_patch, rev=body.get('rev'),
+        )
+        if save_status == 'not_found':
+            return JsonResponse({'error': '对话不存在或无权操作'}, status=404)
+        if save_status == 'conflict':
+            return JsonResponse({
+                'error': '配置已在别处修改，请刷新后重试',
+                'rev': save_payload['rev'],
+                'config': save_payload['config'],
+            }, status=409)
+
+
     def event_stream():
         try:
             for chunk in services.send_message_stream(conversation_id, uid, user_message,enable_tool_calls=enable_tool_calls):
@@ -140,55 +159,93 @@ def get_config(request, conversation_id):
     return JsonResponse(config)
 
 
-@csrf_exempt
-@login_required_api
-def update_config(request, conversation_id):
-    uid = request.session['info']['uid']
+def _patch_permission_error(uid, patch):
+    """检查 patch 里是否含无权修改的参数；有权或无需校验时返回 None。"""
     try:
         perm = UserPermission.objects.get(uid=uid)
     except UserPermission.DoesNotExist:
         return JsonResponse({'error': '无权限'}, status=403)
 
-    if not (perm.can_set_temperature or perm.can_set_top_p or perm.can_set_presence_penalty
-            or perm.can_set_frequency_penalty or perm.can_set_max_tokens):
-        return JsonResponse({'error': '无权限'}, status=403)
-
-    if request.method != 'POST':
-        return JsonResponse({'error': '方法不允许'}, status=405)
-    try:
-        body = json.loads(request.body.decode('utf-8'))
-    except:
-        return JsonResponse({'error': '请求格式错误'}, status=400)
-
-    allowed_fields = {
+    allowed_map = {
         'temperature': perm.can_set_temperature,
         'max_tokens': perm.can_set_max_tokens,
         'top_p': perm.can_set_top_p,
         'presence_penalty': perm.can_set_presence_penalty,
         'frequency_penalty': perm.can_set_frequency_penalty,
     }
-    update_data = {}
-    for field, allowed in allowed_fields.items():
-        if field in body:
-            if not allowed:
-                return JsonResponse({'error': f'无权修改参数 {field}'}, status=403)
-            update_data[field] = body[field]
-    if 'web_search_enabled' in body:
-        update_data['web_search_enabled'] = body['web_search_enabled']
-    if 'tavily_search_enabled' in body:
-        update_data['tavily_search_enabled'] = body['tavily_search_enabled']
-    if 'tools_enabled' in body:
-        update_data['tools_enabled'] = body['tools_enabled']
-    if 'model_name' in body:
-        update_data['model_name'] = body['model_name']
+    for field, allowed in allowed_map.items():
+        if field in patch and not allowed:
+            return JsonResponse({'error': f'无权修改参数 {field}'}, status=403)
+    return None
 
-    if not update_data:
+
+@csrf_exempt
+@login_required_api
+def update_config(request, conversation_id):
+    """保存会话配置。
+
+    请求体：{"patch": {...}, "rev": N}
+    为兼容旧前端：没有 patch 字段时，整个 body（去掉 rev）当作 patch。
+    rev 不匹配返回 409 + 最新配置，前端据此刷新面板。
+    """
+    uid = request.session['info']['uid']
+    if request.method != 'POST':
+        return JsonResponse({'error': '方法不允许'}, status=405)
+
+    try:
+        body = json.loads(request.body.decode('utf-8'))
+    except Exception:
+        return JsonResponse({'error': '请求格式错误'}, status=400)
+    if not isinstance(body, dict):
+        return JsonResponse({'error': '请求格式错误'}, status=400)
+
+    patch = body.get('patch')
+    if not isinstance(patch, dict):
+        patch = {k: v for k, v in body.items() if k not in ('patch', 'rev')}
+
+    perm_error = _patch_permission_error(uid, patch)
+    if perm_error:
+        return perm_error
+
+    if not patch:
         return JsonResponse({'error': '无有效参数'}, status=400)
 
-    success = services.update_config(conversation_id, uid, **update_data)
-    if not success:
+    save_status, save_payload = services.update_config(conversation_id, uid, patch, rev=body.get('rev'))
+    if save_status == 'not_found':
         return JsonResponse({'error': '对话不存在或无权操作'}, status=404)
-    return JsonResponse({'status': 'ok'})
+    if save_status == 'conflict':
+        return JsonResponse({
+            'error': '配置已在别处修改',
+            'rev': save_payload['rev'],
+            'config': save_payload['config'],
+        }, status=409)
+
+    return JsonResponse({
+        'status': 'ok',
+        'rev': save_payload['rev'],
+        'config': save_payload['config'],
+    })
+
+
+@csrf_exempt
+@login_required_api
+@require_chat_access
+def reset_config(request, conversation_id):
+    """恢复出厂默认参数（不重置模型）。"""
+    if request.method != 'POST':
+        return JsonResponse({'error': '方法不允许'}, status=405)
+    uid = request.session['info']['uid']
+
+    save_status, save_payload = services.reset_config(conversation_id, uid)
+    if save_status == 'not_found':
+        return JsonResponse({'error': '对话不存在或无权操作'}, status=404)
+
+    return JsonResponse({
+        'status': 'ok',
+        'rev': save_payload['rev'],
+        'config': save_payload['config'],
+    })
+
 
 
 @csrf_exempt

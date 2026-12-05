@@ -11,6 +11,7 @@ urlpatterns = [
     path('<int:conversation_id>/delete/', views.delete_conversation, name='chat_delete'),
     path('<int:conversation_id>/config/', views.get_config, name='chat_get_config'),
     path('<int:conversation_id>/config/update/', views.update_config, name='chat_update_config'),
+    path('<int:conversation_id>/config/reset/', views.reset_config, name='chat_reset_config'),
     path('stop/', views.stop_generation, name='chat_stop'),
     path('<int:conversation_id>/generate_title/', views.generate_title, name='chat_generate_title'),
     path('admin/tasks/', views.admin_tasks_page, name='admin_tasks_page'),

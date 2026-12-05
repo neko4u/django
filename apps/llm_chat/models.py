@@ -135,3 +135,21 @@ class ChatUserDefault(models.Model):
 
     def __str__(self):
         return f'{self.uid_id} 的默认配置'
+
+
+class ChatSetting(models.Model):
+    """聊天运行时配置（出厂默认值等）。改完即时生效，不需要重启服务。"""
+
+    key = models.CharField(max_length=100, primary_key=True, verbose_name='配置键')
+    value = models.TextField(blank=True, default='', verbose_name='配置值')
+    remark = models.CharField(max_length=255, blank=True, default='', verbose_name='说明')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'chat_setting'
+        verbose_name = '聊天配置'
+        verbose_name_plural = verbose_name
+
+    def __str__(self):
+        return self.key
+
