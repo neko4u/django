@@ -318,5 +318,46 @@
             });
         }());
     </script>
+    <script>
+        // 密码回显：点眼睛临时显示明文，7 秒后自动恢复；显示期间再点一次立即隐藏
+        (function () {
+            'use strict';
+
+            var HOLD_MS = 7000;
+            var input = document.getElementById('id_pwd');
+            var eye = document.getElementById('pwdEye');
+            if (!input || !eye) { return; }
+
+            var timer = null;
+
+            function setVisible(on) {
+                input.type = on ? 'text' : 'password';
+                eye.classList.toggle('is-on', on);
+                eye.setAttribute('aria-pressed', on ? 'true' : 'false');
+                eye.setAttribute('aria-label', on ? '隐藏密码' : '显示密码');
+                eye.setAttribute('title', on ? '点击隐藏密码' : '显示密码（7 秒后自动隐藏）');
+            }
+
+            function hide() {
+                if (timer) { clearTimeout(timer); timer = null; }
+                setVisible(false);
+            }
+
+            // 按下鼠标时不抢输入框焦点：看完密码还能接着打字
+            eye.addEventListener('mousedown', function (e) { e.preventDefault(); });
+
+            eye.addEventListener('click', function () {
+                if (input.type === 'text') { hide(); return; }
+                setVisible(true);
+                if (timer) { clearTimeout(timer); }
+                timer = setTimeout(hide, HOLD_MS);
+            });
+
+            // 提交或离开页面时收回明文，别让密码以明文留在 DOM 里
+            if (input.form) { input.form.addEventListener('submit', hide, true); }
+            window.addEventListener('pagehide', hide);
+        }());
+    </script>
 </body>
 </html>
+
