@@ -69,7 +69,7 @@ DEFAULT_PARAMS = {
     'safety_check_enabled': False,
 }
 
-FACTORY_DEFAULTS_KEY='chat_f...ults'
+FACTORY_DEFAULTS_KEY = 'chat_factory_defaults'
 
 
 def get_factory_defaults():
