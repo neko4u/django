@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# 说明：原第 1 行的 Dockerfile 前端指令已删除
 # ==========================================================
 # project1 · Django 全栈站点
 # 多阶段构建：builder 只准备依赖轮子，runtime 只带运行所需

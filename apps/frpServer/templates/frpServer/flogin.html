@@ -11,29 +11,30 @@
     <script src="{% static 'captcha/js/slider.js' %}" defer></script>
 </head>
 <style>
-    /* 密码框右侧的小问号 + hover 提示 */
+    /* 密码tips */
     .pwd-wrap {
         position: relative;
     }
 
     .pwd-help {
-        position: absolute;
-        right: 12px;
-        top: 50%;
-        transform: translateY(-50%);
-        width: 18px;
-        height: 18px;
-        line-height: 18px;
+        position: relative;
+        display: inline-block;
+        vertical-align: middle;
+        margin-left: 6px;
+        width: 16px;
+        height: 16px;
+        line-height: 16px;
         text-align: center;
         border-radius: 50%;
-        background: #c7d0dc;
+        background: var(--border, #c7d0dc);
         color: #fff;
-        font-size: 12px;
+        font-size: 11px;
         font-weight: 600;
         cursor: help;
         user-select: none;
         z-index: 20;
     }
+
 
     .pwd-help:hover,
     .pwd-help:focus {
@@ -42,8 +43,9 @@
 
     .pwd-help-tip {
         position: absolute;
-        right: -4px;
-        top: 26px;
+        left: 50%;
+        top: 24px;
+        transform: translateX(-50%);
         width: 200px;
         padding: 8px 10px;
         border-radius: 8px;
@@ -66,6 +68,63 @@
         opacity: 1;
         visibility: visible;
     }
+
+    /* ===== 密码框内的回显眼睛图标 ===== */
+    /* 给图标让出位置，否则长密码会压到图标底下 */
+    .login-container input#id_pwd {
+        padding-right: 44px;
+    }
+
+    /* 注意：style.css 里有 .login-container button 的通栏蓝色按钮规则，
+       这里用 .login-container .pwd-eye（两个类）压过它（一个类+一个元素） */
+    .login-container .pwd-eye {
+        position: absolute;
+        right: 10px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        margin: 0;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text-secondary, #5f6b7a);
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: color .15s ease;
+        z-index: 21;
+    }
+
+    .login-container .pwd-eye:hover {
+        color: var(--accent, #2b7de9);
+        background: transparent;
+    }
+
+    .login-container .pwd-eye:focus-visible {
+        outline: 2px solid var(--accent, #2b7de9);
+        outline-offset: 1px;
+    }
+
+    .login-container .pwd-eye svg {
+        width: 20px;
+        height: 20px;
+        display: block;
+        pointer-events: none;
+    }
+
+    .login-container .pwd-eye .eye-off { display: none; }
+    .login-container .pwd-eye.is-on { color: var(--accent, #2b7de9); }
+    .login-container .pwd-eye.is-on .eye-open { display: none; }
+    .login-container .pwd-eye.is-on .eye-off { display: block; }
+
+    .login-container input#id_pwd::-ms-reveal,
+    .login-container input#id_pwd::-ms-clear {
+        display: none;
+    }
+
     /* 顶部消息条（注册成功提示等）：显示几秒后自动消失 */
     .flash-area {
         position: fixed;
@@ -132,12 +191,16 @@
                 <input type="text" name="user" id="id_user" autocomplete="off">
             </div>
             <div>
-                <label style="user-select: none;">密码</label>
+                <label style="user-select: none;">密码<span class="pwd-help" tabindex="0" aria-label="密码要求">?<span class="pwd-help-tip">密码要求：8-20位大小写字母和数字组成</span></span></label>
                 <div class="pwd-wrap">
                     <input type="password" name="pwd" id="id_pwd" autocomplete="off">
-                    <span class="pwd-help" tabindex="0" aria-label="密码要求">?<span class="pwd-help-tip">密码要求：8-20位大小写字母和数字组成</span></span>
+                    <button type="button" class="pwd-eye" id="pwdEye" aria-label="显示密码" aria-pressed="false" title="显示密码（7 秒后自动隐藏）">
+                        <svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                        <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                    </button>
                 </div>
             </div>
+
 
             {# 滑块验证通过后由 JS 填入，服务端一次性消费 #}
             <input type="hidden" name="slider_ticket" id="sliderTicket" value="">
