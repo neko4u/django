@@ -271,15 +271,39 @@ def get_permissions(request):
 @require_GET
 @login_required_api
 def get_models(request):
+    """可选模型列表 + 每个模型的能力位。
+
+    能力位一次给全，前端不用再为每个开关单独发一次请求：
+      native_web_search  支持 DeepSeek 服务端联网（deepseek_web_search）
+      read_url           支持阅读链接（deepseek_read_url）
+      thinking           支持 thinking 参数（深度思考）
+      tavily             支持 Tavily 函数工具
+      tool_calls         支持 function calling
+    """
     providers = LLMProvider.objects.filter(is_active=True)
     models = []
+    seen = set()
     for p in providers:
-        for m in p.model_list:
-            if not any(x['id'] == m for x in models):
-                model_cfg = p.model_config.get(m, {})
-                display_name = model_cfg.get('display_name', m)
-                models.append({'id': m, 'name': m})
+        model_config = p.model_config or {}
+        for m in (p.model_list or []):
+            if m in seen:
+                continue
+            seen.add(m)
+            cfg = model_config.get(m) or {}
+            models.append({
+                'id': m,
+                'name': cfg.get('display_name') or m,
+                'provider': p.provider_name,
+                'capabilities': {
+                    'native_web_search': bool(cfg.get('native_web_search')),
+                    'read_url': bool(cfg.get('read_url')),
+                    'thinking': bool(cfg.get('thinking')),
+                    'tavily': bool(cfg.get('tavily_search')),
+                    'tool_calls': bool(cfg.get('tool_calls')),
+                },
+            })
     return JsonResponse(models, safe=False)
+
 
 @login_required_api
 def web_search_check(request):

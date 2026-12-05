@@ -9,10 +9,12 @@ let scrollToBottomBtn = null;
 
 
 document.addEventListener('DOMContentLoaded', () => {
+    setHasConversation(false);
     checkPermissions();
     setupEventListeners();
     loadConversations();
 });
+
 
 async function checkPermissions() {
     try {
@@ -32,6 +34,8 @@ async function checkPermissions() {
 
 function setupEventListeners() {
     document.getElementById('new-chat-btn').addEventListener('click', createNewConversation);
+    const emptyNewChatBtn = document.getElementById('empty-new-chat');
+    if (emptyNewChatBtn) emptyNewChatBtn.addEventListener('click', createNewConversation);
     document.getElementById('send-btn').addEventListener('click', sendMessage);
     document.getElementById('stop-btn').addEventListener('click', stopGeneration);
     document.getElementById('toggle-sidebar').addEventListener('click', toggleSidebar);
@@ -137,7 +141,26 @@ async function loadConversation(id) {
     updateSendButton();
 
     loadConfig(id);
+    setHasConversation(true);
     hideLoading();
+}
+
+
+/**
+ * 有会话 -> 显示消息区/输入区/参数面板，隐藏空态
+ * 无会话 -> 反过来（进入页面、删掉当前会话时）
+ */
+function setHasConversation(has) {
+    const empty = document.getElementById('empty-state');
+    const msgs = document.getElementById('chat-messages');
+    const inputArea = document.getElementById('chat-input-area');
+    const panel = document.getElementById('params-panel');
+    const scrollBtn = document.getElementById('scroll-to-bottom-btn');
+    if (empty) empty.style.display = has ? 'none' : 'flex';
+    if (msgs) msgs.style.display = has ? '' : 'none';
+    if (inputArea) inputArea.style.display = has ? '' : 'none';
+    if (panel) panel.style.display = has ? '' : 'none';
+    if (scrollBtn && !has) scrollBtn.style.display = 'none';
 }
 
 function updateSendButton() {
@@ -170,6 +193,7 @@ async function deleteConversation(id) {
     if (currentConversationId === id) {
         currentConversationId = null;
         document.getElementById('chat-messages').innerHTML = '';
+        setHasConversation(false);
     }
     loadConversations();
     hideLoading();
