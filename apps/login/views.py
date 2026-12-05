@@ -144,9 +144,6 @@ def frp_user_login(request):
             return render(request, template, {'error': error})
 
         # 2) 滑块检查（一次性消费，服务端check）
-        # slider_verified：本次请求是否带着有效 ticket 通过了滑块。
-        # 一张 ticket 只抵一次尝试 —— 下面失败分支要靠它决定还要不要再要滑块。
-        slider_verified = False
         if failed_attempts >= SLIDER_TRIGGER_AFTER_FAILS:
             slider_ok, slider_err = verify_ticket(request)
             if not slider_ok:
@@ -160,7 +157,7 @@ def frp_user_login(request):
                     'error': slider_err,
                     'need_slider': True,
                 })
-            slider_verified = True
+
 
 
         # 3) 账号密码校验
@@ -182,8 +179,8 @@ def frp_user_login(request):
         if remaining == 0:
             error = '帐号密码错误，帐号已锁定！'
 
-        # 失败次数够了就把滑块弹出来
-        need_slider = (new_attempts >= SLIDER_TRIGGER_AFTER_FAILS) and not slider_verified
+        need_slider = False
+
 
         if is_ajax:
             return JsonResponse({
