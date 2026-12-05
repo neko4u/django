@@ -158,6 +158,8 @@
 <body>
 
 <div class="topbar">
+    <a class="back" href="/suadmin/">← 返回后台首页</a>
+    <br><br><br>
     <span class="docid">docid: {{ doc.docid }}</span>
     <label class="vis{% if not doc.is_visible %} is-off{% endif %}" id="vis-wrap" for="is-visible">
         <input type="checkbox" id="is-visible"{% if doc.is_visible %} checked{% endif %}>
