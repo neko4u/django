@@ -3,7 +3,8 @@ import requests
 from django.core.cache import cache
 from django.utils import timezone
 from django.conf import settings
-from .models import Conversation, Message, ConversationConfig, LLMTask
+from django.db import transaction
+from .models import Conversation, Message, ConversationConfig, LLMTask, ChatUserDefault
 from .tasks import create_llm_task, update_task_status
 from apps.llm_config.models import LLMProvider
 from .tool_service import ToolManager
@@ -27,29 +28,92 @@ def get_default_provider():
 def get_provider_by_model(model_name):
     providers = LLMProvider.objects.filter(is_active=True)
     for p in providers:
-        if model_name in p.model_list:
+        if model_name in (p.model_list or []):
             return p
     return get_default_provider()
+
+
+# 新会话的兜底默认模型。取值优先级见 pick_default_model()。
+DEFAULT_CHAT_MODEL = 'deepseek-v4-flash'
+
+# 允许「用户默认配置」继承到新会话的字段白名单（不含 conversation / rev）
+INHERITABLE_CONFIG_FIELDS = (
+    'temperature', 'max_tokens', 'top_p', 'presence_penalty', 'frequency_penalty',
+    'web_search_enabled', 'tavily_search_enabled', 'tools_enabled',
+    'thinking_enabled', 'safety_check_enabled',
+)
+
+
+def pick_default_model(provider):
+    """挑默认模型：model_config 里标了 default 的 > 常量 > model_list[0]。"""
+    models = list(getattr(provider, 'model_list', None) or [])
+    if not models:
+        return DEFAULT_CHAT_MODEL
+    model_config = getattr(provider, 'model_config', None) or {}
+    for name in models:
+        cfg = model_config.get(name) or {}
+        if cfg.get('default'):
+            return name
+    if DEFAULT_CHAT_MODEL in models:
+        return DEFAULT_CHAT_MODEL
+    return models[0]
+
+
+def resolve_model_name(model_name, provider=None):
+    """把会话里保存的模型名解析成当前真正可用的模型名。
+
+    老会话可能存着早已下线的模型名（例如 gpt-3.5-turbo / kimi-latest），
+    原样发给上游会 400。这里回落到该 provider 的默认模型。
+    返回 (provider, 实际模型名, 是否发生回落)
+    """
+    provider = provider or get_provider_by_model(model_name)
+    models = list(getattr(provider, 'model_list', None) or [])
+    if model_name in models:
+        return provider, model_name, False
+    return provider, pick_default_model(provider), True
+
 
 def estimate_tokens(text):
     return len(text) // 2
     # 估算token,后期需要加入积分系统?
 
+
 def create_conversation(uid):
-    conv = Conversation.objects.create(uid_id=uid, title='新对话')
-    # 获取默认模型
-    default_model = 'moonshot-v1-8k'  # 最终兜底
+    """新建会话。
+
+    默认模型由 pick_default_model() 决定；其余参数优先继承用户级默认配置
+    （ChatUserDefault），没有则用 ConversationConfig 的字段默认值。
+    """
+    provider = None
     try:
         provider = get_default_provider()
-        # 如果有 default_model 字段，优先使用
-        if hasattr(provider, 'default_model') and provider.default_model:
-            default_model = provider.default_model
-        elif provider.model_list:
-            default_model = provider.model_list[0]
-    except:
-        pass
-    ConversationConfig.objects.create(conversation=conv, model_name=default_model)
+    except Exception:
+        logger.exception('获取默认 provider 失败，新会话使用兜底模型 %s', DEFAULT_CHAT_MODEL)
+
+    fields = {'model_name': pick_default_model(provider) if provider else DEFAULT_CHAT_MODEL}
+
+    try:
+        preset = ChatUserDefault.objects.get(uid_id=uid)
+    except ChatUserDefault.DoesNotExist:
+        preset = None
+
+    if preset and isinstance(preset.config, dict):
+        for key in INHERITABLE_CONFIG_FIELDS:
+            if key in preset.config:
+                fields[key] = preset.config[key]
+        preset_model = preset.config.get('model_name')
+        # provider 拿不到时不做模型解析（resolve_model_name 内部会再次抛错）
+        if preset_model and provider is not None:
+            _, resolved, switched = resolve_model_name(preset_model, provider)
+            if switched:
+                logger.info('用户 %s 的默认模型 %s 已不可用，新会话回落为 %s', uid, preset_model, resolved)
+            fields['model_name'] = resolved
+
+    with transaction.atomic():
+        conv = Conversation.objects.create(uid_id=uid, title='新对话')
+        ConversationConfig.objects.create(conversation=conv, **fields)
     return conv
+
 
 def get_conversations(uid):
     return Conversation.objects.filter(uid_id=uid, is_deleted=False)
@@ -125,7 +189,24 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
     try:
         Message.objects.create(conversation=conv, role='user', content=user_message)
         config = ConversationConfig.objects.get(conversation=conv)
-        provider = get_provider_by_model(config.model_name)
+
+        # 会话里存的模型名可能已经下线（例如 gpt-3.5-turbo / kimi-latest），原样发出去会 400。
+        # 这里回落到当前可用的模型，并就地纠正会话配置；同时补发一次 model_switched 事件，
+        # 前端目前不渲染也不影响。
+        request_model = config.model_name
+        provider, model_name, model_switched = resolve_model_name(request_model)
+        if model_switched:
+            logger.warning(
+                '会话 %s 的模型 %s 已不可用，本次回落到 %s',
+                conversation_id, request_model, model_name,
+            )
+            # 覆盖内存对象：下面所有 payload / 落库都会自动使用新模型名
+            config.model_name = model_name
+            config.save(update_fields=['model_name'])
+            yield json.dumps({
+                'model_switched': {'from': request_model, 'to': model_name},
+            }, ensure_ascii=False)
+
         use_tools = config.tools_enabled
         use_tavily = config.tavily_search_enabled
         logger.info(f"use_tools={use_tools}, use_tavily={use_tavily}")
