@@ -268,16 +268,33 @@ async function sendMessage() {
     streamAbortControllers[sendingConversationId] = abortController;
 
     let assistantContent = '';
-    const toolCallEnabled = document.getElementById('tool-calls-toggle')?.checked || false;
     try {
+        // 发送时把未落盘的配置一起带上：服务端在同一事务里先落库再生成，
+        // 保证「页面显示的参数」= 「这次生成实际用的参数」= 「库里存的参数」
+        const patchForSend = (typeof takeConfigPatchForSend === 'function') ? takeConfigPatchForSend() : null;
+        const revForSend = (typeof getConfigRev === 'function') ? getConfigRev() : undefined;
+
         const response = await fetch(`/chat/${sendingConversationId}/send/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: message, enable_tool_calls: toolCallEnabled }),
+            body: JSON.stringify({
+                message: message,
+                config_patch: patchForSend,
+                rev: revForSend,
+            }),
             signal: abortController.signal,
         });
 
+        if (response.status === 409) {
+            const data = await response.json().catch(function () { return {}; });
+            if (typeof onConfigConflict === 'function') onConfigConflict(data);
+            throw new Error('配置冲突');
+        }
+
         if (!response.ok) throw new Error('请求失败');
+
+        if (patchForSend && typeof onSendSucceededWithPatch === 'function') onSendSucceededWithPatch();
+
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();

@@ -531,3 +531,85 @@ input:disabled + .toggle-label {
     color: var(--accent);
     box-shadow: 0 0 0 3px rgba(43, 125, 233, .12);
 }
+
+/* ===== 参数面板 v2：分组 / 折叠 / 保存状态 / 恢复默认 ===== */
+.param-section-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 14px 0 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+.param-section-toggle { cursor: pointer; user-select: none; }
+.param-section-toggle:hover { color: var(--accent); }
+.param-section-title .caret { margin-left: auto; font-size: 11px; }
+.param-section-title .badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(43, 125, 233, .12);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 500;
+}
+.param-group-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.param-group-inline > label { width: auto; margin: 0; }
+
+.panel-footer {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.save-state { font-size: 12px; color: var(--text-secondary); min-height: 16px; }
+.save-state.ok { color: #1c7c3c; }
+.save-state.dirty,
+.save-state.warn { color: #c26a00; }
+.save-state.saving { color: var(--text-secondary); }
+
+.btn-reset {
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+    transition: border-color .15s, color .15s;
+}
+.btn-reset:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn-reset:disabled { opacity: .6; cursor: not-allowed; }
+
+/* 轻提示 */
+.chat-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 90px;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 9999;
+    pointer-events: none;
+}
+.chat-toast-item {
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: rgba(26, 26, 46, .92);
+    color: #fff;
+    font-size: 13px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, .18);
+    transition: opacity .3s, transform .3s;
+}
+.chat-toast-item.warn { background: #8a4b00; }
+.chat-toast-item.out { opacity: 0; transform: translateY(6px); }
