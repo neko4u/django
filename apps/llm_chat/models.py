@@ -11,9 +11,21 @@ class Conversation(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     is_generating = models.BooleanField(default=False)
+    title_source = models.CharField(
+        max_length=16,
+        default='default',
+        choices=[
+            ('default', '默认'),
+            ('auto', '自动生成'),
+            ('auto_fallback', '自动兜底'),
+            ('user', '用户修改'),
+        ],
+        verbose_name='标题来源',
+    )
 
     class Meta:
         ordering = ['-updated_at']
+
 
 class Message(models.Model):
     ROLE_CHOICES = [
@@ -29,6 +41,12 @@ class Message(models.Model):
     prompt_tokens = models.IntegerField(default=0, verbose_name='提示词 token 数')
     completion_tokens = models.IntegerField(default=0, verbose_name='回答 token 数')
     total_tokens = models.IntegerField(default=0, verbose_name='总 token 数')
+    blocks = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name='服务端工具块（server_tool_calls / annotations）',
+    )
+
     
 
     class Meta:
@@ -49,6 +67,9 @@ class ConversationConfig(models.Model):
     web_search_enabled = models.BooleanField(default=False, verbose_name='启用联网搜索')
     tavily_search_enabled = models.BooleanField(default=False, verbose_name='启用Tavily搜索')
     tools_enabled = models.BooleanField(default=False, verbose_name='启用tools')
+    thinking_enabled = models.BooleanField(default=False, verbose_name='启用深度思考')
+    safety_check_enabled = models.BooleanField(default=False, verbose_name='启用安全校验')
+    rev = models.IntegerField(default=0, verbose_name='配置版本号')
 
 class UserPermission(models.Model):
     uid = models.OneToOneField(
@@ -89,3 +110,28 @@ class LLMTask(models.Model):
 
     class Meta:
         db_table = 'llm_task'
+
+
+class ChatUserDefault(models.Model):
+    """用户级聊天默认配置。
+
+    新会话创建时从这里继承参数（last-used wins），
+    用户不用每开一个会话都重新调一遍模型和开关。
+    """
+
+    uid = models.OneToOneField(
+        'login.UserInfo',
+        on_delete=models.CASCADE,
+        primary_key=True,
+        db_column='uid'
+    )
+    config = models.JSONField(default=dict, blank=True, verbose_name='默认配置')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'chat_user_default'
+        verbose_name = '聊天默认配置'
+        verbose_name_plural = verbose_name
+
+    def __str__(self):
+        return f'{self.uid_id} 的默认配置'
