@@ -252,6 +252,10 @@
                     .then(function (r) { return r.json(); })
                     .then(function (data) {
                         done();
+                        // ticket 是一次性凭证，服务端这次请求已经消费掉了；
+                        // 清空后，下一次点击登录必然是「无 ticket」状态，服务端才会重新要滑块
+                        ticketInput.value = '';
+
     
                         if (data.success) {
                             window.location.href = data.redirect_url || '{% url "findex" %}';
