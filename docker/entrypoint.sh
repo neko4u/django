@@ -25,6 +25,17 @@ import json, sys
 json.load(open(sys.argv[1], encoding="utf-8"))
 PY
 
+# 静态文件：每次启动自动收集（幂等，无变化时不到 1 秒）。
+# 为什么放这里：static/ 在镜像里，而 Nginx 发的是宿主机 staticfiles/（挂载卷）。
+# 以前靠人工在 rebuild 之后手工跑，顺序一错（先收集后重建）线上就是旧 js/css —— 已踩过 3 次。
+echo "[entrypoint] collectstatic ..."
+if python /opt/projects/project1/manage.py collectstatic --noinput; then
+    echo "[entrypoint] collectstatic OK"
+else
+    echo "[entrypoint] WARNING: collectstatic 失败，线上静态文件可能是旧的" >&2
+    echo "[entrypoint] WARNING: 检查 /opt/projects/project1/staticfiles 属主是否与容器用户一致（uid $(id -u)）" >&2
+fi
+
 echo "[entrypoint] bind=$BIND workers=$WORKERS timeout=$TIMEOUT log_level=$LOG_LEVEL"
 echo "[entrypoint] config=$CONFIG"
 
