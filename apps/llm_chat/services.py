@@ -508,6 +508,20 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         else:
             system_prompt = "You are a helpful assistant."
 
+        # 注入真实当前日期。模型自己不知道今天几号，会推断错日期，
+        # 然后据此把上一轮靠搜索得到的正确答案判成「虚构」并道歉（已实测复现）。
+        try:
+            _now = timezone.localtime()
+        except Exception:
+            _now = timezone.now()
+        system_prompt = (
+            '当前真实日期：%s（以这句为准，不要自己推断日期）。'
+            '你的训练数据有截止时间，涉及近期事件以联网搜索结果为准，搜索到的事实优先于你的训练数据；'
+            '除非用户明确指出错误，否则不要主动宣称你之前的回答是错误的。'
+            % _now.strftime('%Y年%m月%d日')
+        ) + '\n\n' + system_prompt
+
+
         all_messages = list(Message.objects.filter(conversation=conv).order_by('-created_at'))
         if all_messages:
             all_messages.pop()
@@ -533,8 +547,8 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         for msg in included_history:
             msg_obj = {"role": msg.role, "content": msg.content}
             if msg.role == 'assistant':
-                if msg.reasoning_content:
-                    msg_obj['reasoning_content'] = msg.reasoning_content
+                # 官方要求：上一轮的 reasoning_content 不要传回上下文。
+                # 传回去模型会重读自己上次的思考，容易在无关追问上「自我否定」。
                 # 原生工具结果必须原样回传（带 kind / signature），否则 read_link 读过的正文
                 # 下一轮会静默失效 —— 请求不报错，用户只会说「它忘了我发的链接」。
                 blocks = getattr(msg, 'blocks', None)
