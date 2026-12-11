@@ -613,3 +613,37 @@ input:disabled + .toggle-label {
 }
 .chat-toast-item.warn { background: #8a4b00; }
 .chat-toast-item.out { opacity: 0; transform: translateY(6px); }
+
+
+/* ===== 联网搜索过程与来源 ===== */
+/* .message 本身是 flex 行，助手气泡改成纵向，搜索卡片才能独占一行压在正文上方 */
+.message.assistant { flex-direction: column; }
+
+.search-panel {
+    width: 100%;
+    margin: 0 0 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-secondary);
+    font-size: 13px;
+}
+.search-steps { display: flex; flex-direction: column; gap: 5px; }
+.search-step { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); }
+.search-step .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent); flex-shrink: 0;
+    box-shadow: 0 0 0 3px rgba(43, 125, 233, .15);
+    animation: search-pulse 1.2s ease-in-out infinite;
+}
+.search-step .dot.done { background: #1c7c3c; box-shadow: none; animation: none; }
+.search-step .err { color: var(--danger); font-size: 12px; }
+@keyframes search-pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+.search-sources { margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.src-title { font-size: 12px; color: var(--text-secondary); margin-bottom: 5px; }
+.src-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.src-list li { font-size: 12.5px; line-height: 1.6; }
+.src-list a { color: var(--accent); text-decoration: none; }
+.src-list a:hover { text-decoration: underline; }
+.src-host { color: var(--text-secondary); font-size: 11px; margin-left: 6px; }

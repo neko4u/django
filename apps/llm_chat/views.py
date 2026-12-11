@@ -109,7 +109,12 @@ def get_messages(request, conversation_id):
         is_generating = False
     data = {
         'is_ok' : True,
-        'messages' : [{'role': m.role, 'content': m.content, 'created_at': m.created_at.isoformat()} for m in msgs],
+        'messages' : [{
+            'role': m.role,
+            'content': m.content,
+            'created_at': m.created_at.isoformat(),
+            'blocks': m.blocks or {},
+        } for m in msgs],
         'is_generating' : is_generating
     }
     return JsonResponse(data, safe=False)

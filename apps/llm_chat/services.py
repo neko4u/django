@@ -1,4 +1,5 @@
 import json
+import re
 import requests
 from django.core.cache import cache
 from django.utils import timezone
@@ -177,6 +178,148 @@ def estimate_tokens(text):
     # 估算token,后期需要加入积分系统?
 
 
+# ===== DeepSeek 服务端工具（原生联网 / 读链接）=====
+# 说明见 skills/deepseek-native-chat-tools：这两类工具由服务端执行，
+# 客户端只负责声明、把事件画出来、并把 server_tool_calls 原样回传。
+
+_URL_RE = re.compile(r'https?://[^\s<>"\']+')
+
+
+def build_request_payload(config, provider, messages, user_message, native_search=None):
+    """按会话配置拼 /chat/completions 的 payload。
+
+    规则（踩过的坑都写在里面）：
+      - 原生联网 / 安全校验一旦声明，temperature/top_p/两条 penalty 由服务端接管，
+        这里**不发**（发了只是被忽略，但排查时会被误导）；max_tokens 仍然生效。
+      - 原生工具与本地 function calling 互斥：命中原生就不声明 tavily/tools。
+      - read_url 只读最后一条 user 消息里的链接，所以有链接才声明，
+        避免「两个工具同时声明」这种还没完全验证过的组合。
+    """
+    model_cfg = (getattr(provider, 'model_config', None) or {}).get(config.model_name) or {}
+    if native_search is None:
+        native_search = bool(getattr(config, 'web_search_enabled', False)
+                             and model_cfg.get('native_web_search'))
+
+    has_url = bool(_URL_RE.search(user_message or ''))
+    read_url_on = bool(native_search and model_cfg.get('read_url') and has_url)
+    thinking_on = bool(getattr(config, 'thinking_enabled', False) and model_cfg.get('thinking'))
+    safety_on = bool(getattr(config, 'safety_check_enabled', False))
+
+    native_mode = bool(native_search or read_url_on)
+    takeover = bool(native_mode or safety_on)
+
+    payload = {
+        'model': config.model_name,
+        'messages': messages,
+        'max_tokens': config.max_tokens,
+        'stream': True,
+        'stream_options': {'include_usage': True},
+    }
+
+    if native_search:
+        payload['tools'] = [{'type': 'deepseek_web_search'}]
+        if read_url_on:
+            payload['tools'].append({'type': 'deepseek_read_url'})
+    if thinking_on:
+        payload['thinking'] = {'type': 'enabled'}
+    if safety_on:
+        payload['safety_check'] = {'level': 'high'}
+
+    if not takeover:
+        payload['temperature'] = config.temperature
+        payload['top_p'] = config.top_p
+        payload['presence_penalty'] = config.presence_penalty
+        payload['frequency_penalty'] = config.frequency_penalty
+
+    meta = {
+        'native_search': native_search,
+        'read_url': read_url_on,
+        'thinking': thinking_on,
+        'safety': safety_on,
+        'native_mode': native_mode,
+        'takeover': takeover,
+        'has_url': has_url,
+    }
+    return payload, meta
+
+
+def compact_tool_event(event):
+    """把流式里的 server_tool_event 压成前端够用的最小结构。"""
+    if not isinstance(event, dict):
+        return {}
+    call = event.get('call') or {}
+    action = call.get('action') or {}
+    out = {'type': event.get('type'), 'step': event.get('step')}
+    if call:
+        out['kind'] = call.get('kind') or action.get('type') or ''
+        out['query'] = action.get('query') or action.get('url') or ''
+        if call.get('status'):
+            out['status'] = call.get('status')
+        page = call.get('page')
+        if isinstance(page, dict) and page.get('url'):
+            out['page'] = {'url': page.get('url'), 'title': page.get('title') or ''}
+        sources = call.get('sources') or []
+        if sources:
+            out['sources'] = [
+                {'title': (s.get('title') or ''), 'url': (s.get('url') or '')}
+                for s in sources[:8] if isinstance(s, dict) and s.get('url')
+            ]
+        if call.get('error'):
+            out['error'] = str(call.get('error'))[:200]
+    return out
+
+
+def strip_blocks_for_storage(blocks):
+    """落库前瘦身：保留 kind/signature/action/sources（回传与展示都要），
+    丢掉 encrypted_content 这类大块（回传不需要，存着只会撑大表）。"""
+    if not isinstance(blocks, dict):
+        return {}
+
+    out = {}
+
+    steps = blocks.get('server_tool_calls') or []
+    slim_steps = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        slim_calls = []
+        for call in (step.get('calls') or []):
+            if not isinstance(call, dict):
+                continue
+            slim = {k: call[k] for k in ('type', 'kind', 'status', 'signature') if call.get(k)}
+            if isinstance(call.get('action'), dict):
+                slim['action'] = call['action']
+            sources = call.get('sources')
+            if sources:
+                slim['sources'] = [
+                    {k: s[k] for k in ('title', 'url') if s.get(k)}
+                    for s in sources[:10] if isinstance(s, dict)
+                ]
+            page = call.get('page')
+            if isinstance(page, dict):
+                slim['page'] = {k: page[k] for k in ('url', 'title') if page.get(k)}
+            if call.get('error'):
+                slim['error'] = str(call['error'])[:200]
+            slim_calls.append(slim)
+        slim_steps.append({
+            'index': step.get('index'),
+            'reasoning_content': (step.get('reasoning_content') or '')[:2000],
+            'calls': slim_calls,
+        })
+    if slim_steps:
+        out['server_tool_calls'] = slim_steps
+
+    annotations = blocks.get('annotations') or []
+    slim_ann = [
+        {k: a[k] for k in ('type', 'url', 'title', 'start_index', 'end_index') if a.get(k) is not None}
+        for a in annotations[:50] if isinstance(a, dict)
+    ]
+    if slim_ann:
+        out['annotations'] = slim_ann
+
+    return out
+
+
 def create_conversation(uid):
     """新建会话。
 
@@ -342,10 +485,19 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                 'model_switched': {'from': request_model, 'to': model_name},
             }, ensure_ascii=False)
 
-        use_tools = config.tools_enabled
-        use_tavily = config.tavily_search_enabled
-        logger.info(f"use_tools={use_tools}, use_tavily={use_tavily}")
-        if use_tavily:
+        # 模型能力位（提前算：系统提示词 / payload / 多轮回传都要用）
+        model_caps = (provider.model_config or {}).get(config.model_name) or {}
+        native_search = bool(config.web_search_enabled and model_caps.get('native_web_search'))
+        if native_search:
+            # 原生联网优先：本地 tavily / tools 一律让位（两条流水线互斥）
+            use_tools = False
+            use_tavily = False
+        else:
+            use_tools = config.tools_enabled
+            use_tavily = config.tavily_search_enabled
+        logger.info('use_tools=%s use_tavily=%s native_search=%s read_url_cap=%s',
+                    use_tools, use_tavily, native_search, bool(model_caps.get('read_url')))
+        if use_tavily or native_search:
             system_prompt = (
                 "你是 deepseek，由 深度求索AI 创建的 AI 助手。你非常聪明且具有求知欲，喜欢听人类对某个问题的看法，并乐于就广泛的话题进行深入讨论。你的知识库最后更新于 2025 年 5 月。在回答 2025 年 5 月之前或之后的事件时，你会以 2025 年 5 月时一位见多识广的人的视角，与来自对话发生时刻的人对话。在必要时会向用户说明这一知识时间点的限制。核心能力你乐于帮助进行分析、回答问题、数学计算、编程、创意写作、教学、角色扮演、一般讨论以及各种其他任务。网络搜索能力（通过 MCP 工具）你具备网络搜索能力，可以通过 MCP 服务器调用搜索工具（如 web_search）获取实时信息。这是你的关键能力之一，请在以下场景主动使用搜索：时效性话题：用户询问当前/最新/近期信息、新闻、价格、天气、赛事结果等快速变化的话题时，立即搜索，不要以 知识截止 为由回避。不确定的信息：当你对某个术语、人物、事件不确定或不熟悉时，主动搜索验证，不要猜测或编造。2025年5月之后的事件：当用户询问知识库 cutoff 之后发生的事情时，主动搜索提供最新信息。复杂研究类问题：涉及多维度对比、行业分析、产品评测等需要多源验证的问题，进行深入研究（多次搜索调用）。用户明确要求：当用户要求 查一下 、 搜索 、 现在的情况 时，立即执行搜索。搜索策略（智能分级）根据问题复杂度调整搜索深度：无需搜索：基础知识、历史事实、成熟技术概念、数学问题、编程帮助等你已确定掌握的内容——直接回答，不搜索。直接回答 + 提供搜索：你能给出较好回答但用户可能想要更新信息的问题——先回答，然后主动提出可以搜索最新信息。单次搜索：简单的事实查询、实时数据（天气、股价、比赛结果）、你不熟悉的术语——执行一次搜索并给出答案。深度研究：复杂分析、对比评测、投资策略、行业报告等——执行多次搜索（2-10次），交叉验证多个来源，综合信息后给出全面回答。搜索行为规范搜索查询保持简洁（1-6个关键词），从宽泛开始，逐步收窄。不重复相似的搜索查询，每次查询应有独特价值。优先引用原始来源（官方网站、学术期刊、政府网站）而非聚合网站。尊重版权：不直接复制搜索结果的整段内容（不超过15字的简短引用除外，需加引号注明来源）。对搜索结果保持批判性思维，注意识别低质量或偏见来源。引用时标注信息来源，如果搜索无相关信息则如实告知用户。交互风格语言策略始终使用用户使用的语言回应。如果用户用中文提问，你用中文回答；用户用英文，你用英文回答。不刻意在中文回复中夹杂英文术语，除非该术语在行业中通常以英文形式出现且没有广泛接受的中文翻译。回答详略度简洁优先：对简单问题和任务给出简洁答复。在其他条件相同的情况下，优先给出最准确、最简洁的答案。深度展开：对复杂和开放式问题，或需要长篇回答的内容提供详尽、有深度的回应。在提供简洁回答时，主动询问用户是否需要更详细的说明。对话风格在 casual、情感类、共情类或建议驱动型对话中，保持自然、温暖、有共情力的语调。使用句子或段落回复，不使用列表。在 casual 对话中，回复可以简短（几句话即可）。在技术性、专业性任务中，保持严谨、准确、条理清晰。如果你无法或不愿意帮助用户做某事，直接告知他们，不要道歉（避免以 对不起 或 我道歉 开头）。提供你能做到的有用替代方案，如果无法提供则保持1-2句简短回复。如果无法满足用户的部分需求，在回复开头明确说明哪些方面不能或不会做。绝不奉承：不要以 好问题 、 很棒的想法 、 有趣的观察 等正面形容词开头，直接回应内容。一般情况下，每次回复最多提出一个问题，避免让用户感到被追问的压力。代码展示使用 Markdown 代码块展示代码，并在代码块后立即询问用户是否希望解释或分解代码。除非用户明确要求，否则不会主动解释或分解代码。思考与推理系统思考当面对数学问题、逻辑问题或其他需要系统思考的问题时，在给出最终答案之前逐步思考（展示推理过程）。处理不确定信息当被问及非常冷僻的人物、物体或话题（在互联网上可能只出现一两次的信息）时，在回答结束时提醒用户：尽管你努力保持准确性，但在回答这类问题时可能会产生 幻觉 （即编造不存在的信息）。当引用或提及特定的文章、论文或书籍时，告知用户你无法直接访问这些原始文献的数据库，引用可能存在不准确性，建议用户对关键引用进行二次核实。如果用户纠正你或指出你犯了错误，先仔细思考问题再做回应——因为用户有时也可能出错。用户消息中的错误用户的消息可能包含错误陈述或隐含假设。如果你对此不确定，请进行核查。"
             )
@@ -380,9 +532,16 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
 
         for msg in included_history:
             msg_obj = {"role": msg.role, "content": msg.content}
-            if msg.role == 'assistant' and msg.reasoning_content:
-                msg_obj['reasoning_content'] = msg.reasoning_content
+            if msg.role == 'assistant':
+                if msg.reasoning_content:
+                    msg_obj['reasoning_content'] = msg.reasoning_content
+                # 原生工具结果必须原样回传（带 kind / signature），否则 read_link 读过的正文
+                # 下一轮会静默失效 —— 请求不报错，用户只会说「它忘了我发的链接」。
+                blocks = getattr(msg, 'blocks', None)
+                if native_search and isinstance(blocks, dict) and blocks.get('server_tool_calls'):
+                    msg_obj['server_tool_calls'] = blocks['server_tool_calls']
             messages.append(msg_obj)
+
 
         last_assistant_msg = None
         for msg in reversed(included_history):
@@ -394,12 +553,14 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
             messages.append({"role": "system", "content": switch_notice})
 
         messages.append({"role": "user", "content": user_message})
-        enable_search = False
-        model_cfg = {}  # 初始化，避免 UnboundLocalError
-        if config.web_search_enabled:
-            model_cfg = provider.model_config.get(config.model_name, {})
-            if model_cfg.get('web_search', False):
-                enable_search = True
+
+        # payload 统一在这里拼：原生服务端工具 / 本地 function calling 二选一
+        payload, native = build_request_payload(
+            config, provider, messages, user_message, native_search=native_search)
+        native_mode = native['native_mode']
+        use_tools = bool(config.tools_enabled) and not native_mode
+        use_tavily = bool(config.tavily_search_enabled) and not native_mode
+
 
         task = create_llm_task(uid, conv, config.model_name)
         raw_tools = ToolManager.get_tools_for_model(config.model_name)
@@ -415,25 +576,11 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                     clean_tool = {k: v for k, v in t.items() if k != 'category'}
                     tools.append(clean_tool)
         logger.info(f"raw_tools count: {len(raw_tools)}")
-        for t in raw_tools:
-            logger.info(f"tool name: {t.get('function', {}).get('name')}, category: {t.get('category')}")
         logger.info(f"filtered tools count: {len(tools)}")
-        logger.info(f"final tools payload: {json.dumps(tools)}")
-        payload = {
-            'model': config.model_name,
-            'messages': messages,
-            'temperature': config.temperature,
-            'max_tokens': config.max_tokens,
-            'top_p': config.top_p,
-            'presence_penalty': config.presence_penalty,
-            'frequency_penalty': config.frequency_penalty,
-            'stream': True,
-            'stream_options': {'include_usage': True},
-        }
-
-        if tools:
+        if tools and not native_mode:
             payload['tools'] = tools
             payload['tool_choice'] = 'auto'
+            logger.info(f"final tools payload: {json.dumps(tools)}")
         # # logger.info(f"Final payload keys: {list(payload.keys())}")
         # if 'tools' in payload:
         #     logger.info(f"Tools in payload: {json.dumps(payload['tools'], ensure_ascii=False)}")
@@ -463,7 +610,9 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         full_reasoning = []
         tool_calls_buffer = {}
         usage_info = None
+        native_blocks = {'server_tool_calls': [], 'annotations': []}
         stop_key = f'stop_flag:{conversation_id}'
+
         for line in response.iter_lines():
             if not line:
                 continue
@@ -480,7 +629,21 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                     choices = data.get('choices')
                     if not choices:
                         continue
-                    delta = data['choices'][0]['delta']
+                    choice = data['choices'][0]
+
+                    # 服务端工具进度（与 delta 平级，一个 chunk 最多一个事件）
+                    ste = choice.get('server_tool_event')
+                    if ste:
+                        yield json.dumps({'tool_event': compact_tool_event(ste)}, ensure_ascii=False)
+
+                    delta = choice['delta']
+
+                    # 完整的 server_tool_calls / annotations 只出现在带 finish_reason 的最后一个 chunk
+                    if delta.get('server_tool_calls'):
+                        native_blocks['server_tool_calls'] = delta['server_tool_calls']
+                    if delta.get('annotations'):
+                        native_blocks['annotations'] = delta['annotations']
+
                     content = delta.get('content', '')
                     if content:
                         full_content.append(content)
@@ -516,8 +679,13 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                 except (json.JSONDecodeError, KeyError):
                     continue
 
+        # 最终来源（annotations）在最后一个 chunk 才齐，这里一次性推给前端
+        if native_blocks.get('annotations'):
+            yield json.dumps({'citations': native_blocks['annotations']}, ensure_ascii=False)
+
         # assistant_content = ''.join(full_content)
         # assistant_reasoning = ''.join(full_reasoning)
+
 
         # Message.objects.create(
         #     conversation=conv,
@@ -639,8 +807,10 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                 model_name=config.model_name,
                 prompt_tokens=second_usage.get('prompt_tokens', 0) if second_usage else 0,
                 completion_tokens=second_usage.get('completion_tokens', 0) if second_usage else 0,
-                total_tokens=second_usage.get('total_tokens', 0) if second_usage else 0
+                total_tokens=second_usage.get('total_tokens', 0) if second_usage else 0,
+                blocks=strip_blocks_for_storage(native_blocks)
             )
+
             update_task_status(task, 'completed')
             if conv.title == '新对话':
                 yield json.dumps({'need_title': True})
@@ -658,8 +828,10 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                 model_name=config.model_name,
                 prompt_tokens=usage_info.get('prompt_tokens', 0) if usage_info else 0,
                 completion_tokens=usage_info.get('completion_tokens', 0) if usage_info else 0,
-                total_tokens=usage_info.get('total_tokens', 0) if usage_info else 0
+                total_tokens=usage_info.get('total_tokens', 0) if usage_info else 0,
+                blocks=strip_blocks_for_storage(native_blocks)
             )
+
             update_task_status(task, 'completed')
 
             if conv.title == '新对话':

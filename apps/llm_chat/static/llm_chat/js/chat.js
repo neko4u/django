@@ -126,7 +126,13 @@ async function loadConversation(id) {
     const messages = data.messages;
     const chatEl = document.getElementById('chat-messages');
     chatEl.innerHTML = '';
-    messages.forEach(msg => addMessageToUI(msg.role, msg.content));
+    messages.forEach(msg => {
+        const el = addMessageToUI(msg.role, msg.content);
+        // 历史消息里的服务端工具块（搜索过程 + 来源）一并还原
+        if (msg.role === 'assistant' && msg.blocks && window.ChatSearch) {
+            window.ChatSearch.restore(el, msg.blocks);
+        }
+    });
     chatEl.scrollTop = chatEl.scrollHeight;
 
     userScrolledUp = false;
@@ -348,8 +354,18 @@ async function sendMessage() {
                                 }
                             }
                         }
+                        // 服务端工具（原生联网 / 读链接）：进度与来源
+                        if ((data.tool_event || data.citations) && window.ChatSearch
+                                && currentConversationId === sendingConversationId) {
+                            const msgDiv = document.querySelector('#chat-messages .message.assistant:last-child');
+                            if (msgDiv) {
+                                if (data.tool_event) window.ChatSearch.onEvent(msgDiv, data.tool_event);
+                                if (data.citations) window.ChatSearch.onCitations(msgDiv, data.citations);
+                            }
+                        }
                         // 需要自动生成标题
                         if (data.need_title) {
+
                             generateTitle(sendingConversationId);
                         }
                     } catch (e) {
