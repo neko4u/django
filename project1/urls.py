@@ -132,5 +132,7 @@ urlpatterns = [
     path('fault-tree/', include('apps.fault_tree.urls')),
     #default
     path('', RedirectView.as_view(url='/flogin/')),
+    #tool
+    path('tool/trans/', login_views.toolTrans,name="toolTrans"),
 ]
 

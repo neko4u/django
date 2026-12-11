@@ -817,3 +817,16 @@ def user_token_login(request):
                 'message': '请输入正确的帐号或密码',
             }, status=400)
     return JsonResponse({'code': 1, 'message': '仅支持 POST 请求'}, status=405)
+
+
+def toolTrans(request):
+    is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest'
+
+    if request.method == "GET":
+        return render(request, 'login/toolTrans.html', {'error': ''})
+
+    if request.method == "POST":
+        return render(request, 'login/toolTrans.html',{'error': ''})
+        
+    
+    return render(request, 'login/login.html')

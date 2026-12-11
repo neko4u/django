@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>半角转全角</title>
+<style>
+  :root{
+    --bg:#0f1115; --card:#171a21; --line:#2a2f3a;
+    --fg:#e8ecf3; --muted:#8b93a4; --accent:#4c8dff; --ok:#3ecf8e;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-height:100vh; padding:32px 20px 60px;
+    background:radial-gradient(1200px 600px at 50% -10%, #1b2130 0%, var(--bg) 60%);
+    color:var(--fg);
+    font-family:-apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  }
+  .wrap{max-width:960px;margin:0 auto}
+  h1{font-size:20px;font-weight:600;margin:0 0 6px;letter-spacing:.5px}
+  .sub{color:var(--muted);font-size:13px;margin:0 0 22px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media (max-width:760px){.grid{grid-template-columns:1fr}}
+  .pane{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+  .pane-head{display:flex;align-items:center;justify-content:space-between;
+    padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+  .count{font-variant-numeric:tabular-nums}
+  textarea{
+    width:100%;height:320px;resize:vertical;border:0;outline:0;
+    background:transparent;color:var(--fg);padding:14px;
+    font-family:"Cascadia Mono",Consolas,"Microsoft YaHei",monospace;
+    font-size:14px;line-height:1.75;
+  }
+  textarea::placeholder{color:#5a6273}
+  .bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:16px 0 0}
+  button{
+    cursor:pointer;border:1px solid var(--line);background:#1f2531;color:var(--fg);
+    padding:9px 18px;border-radius:9px;font-size:14px;transition:.15s;
+  }
+  button:hover{background:#28303e;border-color:#3a4354}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button.primary:hover{background:#3d7bf0}
+  button.done{background:var(--ok);border-color:var(--ok);color:#06231a}
+  label.opt{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--muted);cursor:pointer;
+    padding:7px 12px;border:1px dashed var(--line);border-radius:9px}
+  label.opt input{accent-color:var(--accent)}
+  .rules{margin-top:22px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;
+    font-size:13px;color:var(--muted);line-height:2}
+  .rules b{color:var(--fg);font-weight:600}
+  code{background:#222836;padding:1px 7px;border-radius:5px;color:#9fd3ff;
+    font-family:"Cascadia Mono",Consolas,monospace;font-size:12.5px}
+  .mono{flex:1;text-align:right;color:#5a6273;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>标点中英文转换</h1>
+  <p class="sub">把英文半角标点换成中文全角标点，句点自动避开小数与数字编号。</p>
+
+  <div class="grid">
+    <div class="pane">
+      <div class="pane-head"><span>原文</span><span class="count" id="cIn">0 字</span></div>
+      <textarea id="input" placeholder="在这里粘贴或输入文字，例如：&#10;他说,这个功能很好用.你试试看!真的吗?版本号1.2.3,圆周率3.14."></textarea>
+    </div>
+    <div class="pane">
+      <div class="pane-head"><span>转换结果</span><span class="count" id="cOut">0 字</span></div>
+      <textarea id="output" placeholder="结果会实时出现在这里"></textarea>
+    </div>
+  </div>
+
+  <div class="bar">
+    <button class="primary" id="copy">复制结果</button>
+    <button id="clear">清空</button>
+    <label class="opt"><input type="checkbox" id="optDigit" checked>数字后的 <code>.</code> 不转换（1.2 / 第3. 保留原样）</label>
+    <label class="opt"><input type="checkbox" id="optEllipsis" checked>连续 <code>...</code> 转成中文省略号 <code>……</code></label>
+    <span class="mono">输入即转换</span>
+  </div>
+
+  <div class="rules">
+    <b>转换规则</b><br>
+    <code>,</code> → <code>，</code>　<code>.</code> → <code>。</code>　<code>?</code> → <code>？</code>　<code>!</code> → <code>！</code>　
+    <code>;</code> → <code>；</code>　<code>:</code> → <code>：</code>　<code>\</code> → <code>、</code><br>
+    小括号 <code>()</code>、引号 <code>"" ''</code>、破折号 <code>-</code> 不在转换范围内（保持原样）。
+  </div>
+</div>
+
+<script id="core">
+var PUNCT_MAP = {
+  ',': '，',
+  '?': '？',
+  '!': '！',
+  ';': '；',
+  ':': '：',
+  '\\': '、'
+};
+
+function isDigit(ch) {
+  return ch >= '0' && ch <= '9';
+}
+
+function convertPunct(text, options) {
+  var opts = options || {};
+  var keepDigitDot = opts.keepDigitDot !== false;
+  var ellipsis = opts.ellipsis !== false;
+  var out = '';
+
+  for (var i = 0; i < text.length; i++) {
+    var ch = text.charAt(i);
+
+    if (ch === '.') {
+      var j = i;
+      while (j < text.length && text.charAt(j) === '.') j++;
+      var run = j - i;
+      var prev = i > 0 ? text.charAt(i - 1) : '';
+      var next = j < text.length ? text.charAt(j) : '';
+
+      if (keepDigitDot && isDigit(prev)) {
+        out += new Array(run + 1).join('.');
+      } else if (ellipsis && run >= 2) {
+        out += '……';
+      } else {
+        out += new Array(run + 1).join('。');
+      }
+      i = j - 1;
+      continue;
+    }
+
+    out += Object.prototype.hasOwnProperty.call(PUNCT_MAP, ch) ? PUNCT_MAP[ch] : ch;
+  }
+  return out;
+}
+</script>
+
+<script>
+(function () {
+  var input = document.getElementById('input');
+  var output = document.getElementById('output');
+  var cIn = document.getElementById('cIn');
+  var cOut = document.getElementById('cOut');
+  var optDigit = document.getElementById('optDigit');
+  var optEllipsis = document.getElementById('optEllipsis');
+  var copyBtn = document.getElementById('copy');
+  var clearBtn = document.getElementById('clear');
+
+  function render() {
+    var src = input.value;
+    var res = convertPunct(src, {
+      keepDigitDot: optDigit.checked,
+      ellipsis: optEllipsis.checked
+    });
+    output.value = res;
+    cIn.textContent = src.length + ' 字';
+    cOut.textContent = res.length + ' 字';
+  }
+
+  input.addEventListener('input', render);
+  optDigit.addEventListener('change', render);
+  optEllipsis.addEventListener('change', render);
+
+  clearBtn.addEventListener('click', function () {
+    input.value = '';
+    render();
+    input.focus();
+  });
+
+  copyBtn.addEventListener('click', function () {
+    var text = output.value;
+    if (!text) { input.focus(); return; }
+    var done = function () {
+      var old = copyBtn.textContent;
+      copyBtn.textContent = '已复制 ✓';
+      copyBtn.classList.add('done');
+      setTimeout(function () {
+        copyBtn.textContent = old;
+        copyBtn.classList.remove('done');
+      }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+    function fallback() {
+      output.select();
+      try { document.execCommand('copy'); done(); } catch (e) { /* 手动复制 */ }
+      output.setSelectionRange(0, 0);
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
