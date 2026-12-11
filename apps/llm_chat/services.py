@@ -575,6 +575,8 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                     # 只保留所需的工具，且构建最终 payload 时移除 category
                     clean_tool = {k: v for k, v in t.items() if k != 'category'}
                     tools.append(clean_tool)
+        logger.info('payload 模式: native_mode=%s take_over_sampling=%s thinking=%s safety=%s has_url=%s',
+                    native_mode, native['takeover'], native['thinking'], native['safety'], native['has_url'])
         logger.info(f"raw_tools count: {len(raw_tools)}")
         logger.info(f"filtered tools count: {len(tools)}")
         if tools and not native_mode:
