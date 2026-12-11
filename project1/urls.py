@@ -26,6 +26,8 @@ from apps.frpServer import admin_views as frpServer_admin_views
 from django.views.generic import RedirectView
 from django.urls import include
 from apps.llm_chat import views as chat_views
+from apps.llm_chat import admin_views as llm_chat_admin_views
+
 # from django.views.static import serve
 # from django.conf import settings
 
@@ -78,6 +80,10 @@ urlpatterns = [
            # FRP：新用户注册赠送开关
     path('suadmin/frp/gift/', frpServer_admin_views.gift_index, name='frp_gift_admin_index'),
     path('suadmin/frp/gift/save/', frpServer_admin_views.gift_save, name='frp_gift_admin_save'),
+           # LLM 对话：出厂默认参数
+    path('suadmin/llm-chat/defaults/', llm_chat_admin_views.defaults_index, name='llmchat_defaults_index'),
+    path('suadmin/llm-chat/defaults/save/', llm_chat_admin_views.defaults_save, name='llmchat_defaults_save'),
+    path('suadmin/llm-chat/defaults/reset/', llm_chat_admin_views.defaults_reset, name='llmchat_defaults_reset'),
 
     # frp
         # frp_user_index : 同主页,限制访问内容

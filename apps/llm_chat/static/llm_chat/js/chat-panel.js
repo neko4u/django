@@ -317,7 +317,7 @@ function panelUpdateDisabled() {
         top_p: perms.can_set_top_p,
         presence_penalty: perms.can_set_presence_penalty,
         frequency_penalty: perms.can_set_frequency_penalty,
-        max_tokens: perms....kens
+        max_tokens: perms.can_set_max_tokens
     };
 
     Object.keys(permMap).forEach(function (id) {

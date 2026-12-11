@@ -1,0 +1,136 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>出厂默认参数 · 后台</title>
+    <style>
+        :root { --bg:#f5f8ff; --card:#fff; --text:#1a1a2e; --muted:#5f6b7a;
+                --accent:#2b7de9; --border:#d0d7e2; --danger:#e5534b; --ok:#1c7c3c; }
+        * { box-sizing: border-box; }
+        body { margin:0; padding:24px; background:var(--bg); color:var(--text);
+               font-family:'Segoe UI', system-ui, sans-serif; }
+        .wrap { max-width:780px; margin:0 auto; }
+        .topbar { display:flex; align-items:center; gap:14px; margin-bottom:16px; }
+        .back { color:var(--accent); text-decoration:none; font-size:14px; }
+        .back:hover { text-decoration:underline; }
+        h1 { font-size:18px; margin:0; font-weight:600; }
+        .card { background:var(--card); border-radius:12px; box-shadow:0 2px 12px rgba(0,0,0,.06);
+                padding:18px 22px; margin-bottom:14px; }
+        .state { font-size:13px; color:var(--muted); }
+        .state b { color:var(--text); }
+        .note { font-size:13px; color:var(--muted); line-height:1.75; margin-top:6px; }
+        .row { display:flex; align-items:center; gap:12px; padding:9px 0;
+               border-bottom:1px solid #eef2f8; }
+        .row:last-child { border-bottom:none; }
+        .name { width:200px; font-size:14px; flex-shrink:0; }
+        .name small { display:block; color:var(--muted); font-size:11px; line-height:1.35; margin-top:2px; }
+        input[type=number] { width:120px; padding:6px 8px; border:1px solid var(--border);
+                             border-radius:8px; font-size:14px; }
+        input[type=number]:focus { outline:none; border-color:var(--accent);
+                                   box-shadow:0 0 0 3px rgba(43,125,233,.15); }
+        .def { font-size:12px; color:var(--muted); }
+        .switch { display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-size:14px; }
+        .switch input { width:16px; height:16px; }
+        .btns { display:flex; gap:10px; align-items:center; margin-top:4px; }
+        button { padding:8px 16px; border-radius:8px; border:1px solid var(--border);
+                 background:#fff; font-size:14px; cursor:pointer; }
+        button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+        button.primary:hover { background:#1a6ad4; }
+        button.ghost:hover { border-color:var(--accent); color:var(--accent); }
+        .msg { padding:10px 12px; border-radius:8px; font-size:13px; margin-bottom:10px; }
+        .msg.success { background:#e8f7ee; color:var(--ok); }
+        .msg.error, .msg.warning { background:#fdecea; color:var(--danger); }
+        .msg.info { background:#eef4fe; color:var(--accent); }
+        .err-list { margin:0; padding-left:18px; font-size:13px; color:var(--danger); line-height:1.8; }
+        code { background:#eef2f8; padding:1px 5px; border-radius:4px; font-size:12px; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+
+    <div class="topbar">
+        <a class="back" href="/suadmin/">← 返回后台</a>
+        <h1>LLM 对话 · 出厂默认参数</h1>
+    </div>
+
+    {% if messages %}
+        {% for m in messages %}
+            <div class="msg {{ m.tags }}">{{ m }}</div>
+        {% endfor %}
+    {% endif %}
+
+    {% if errors %}
+        <div class="card">
+            <div class="msg error">保存失败，请先修正下面这些问题：</div>
+            <ul class="err-list">
+                {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+            </ul>
+        </div>
+    {% endif %}
+
+    <div class="card">
+        <div class="state">
+            当前生效来源：
+            {% if row %}
+                <b>后台覆盖值</b>（最后更新 {{ row.updated_at|date:"Y-m-d H:i:s" }}{% if row.remark %}，{{ row.remark }}{% endif %}）
+            {% else %}
+                <b>代码内置默认值</b>（后台还没有保存过）
+            {% endif %}
+        </div>
+        <div class="note">
+            这组值作用于：<b>新建会话的初始参数</b>，以及会话里点「恢复默认设置」时写回去的值。<br>
+            已有会话当前的配置不会被改动；保存后立即生效，不需要重启服务。
+        </div>
+    </div>
+
+    <form method="post" action="{% url 'llmchat_defaults_save' %}">
+        {% csrf_token %}
+
+        <div class="card">
+            <div class="state" style="margin-bottom:8px;"><b>采样参数</b></div>
+            {% for r in num_rows %}
+            <div class="row">
+                <div class="name">{{ r.label }}<small>{{ r.hint }}</small></div>
+                <input type="number" name="{{ r.key }}" value="{{ r.value }}"
+                       min="{{ r.min }}" max="{{ r.max }}" step="{{ r.step }}">
+                <span class="def">范围 {{ r.min }} ~ {{ r.max }}，内置 {{ r.code_default }}</span>
+            </div>
+            {% endfor %}
+        </div>
+
+        <div class="card">
+            <div class="state" style="margin-bottom:8px;"><b>开关</b></div>
+            {% for r in bool_rows %}
+            <div class="row">
+                <label class="switch">
+                    <input type="checkbox" name="{{ r.key }}" {% if r.checked %}checked{% endif %}>
+                    {{ r.label }}
+                </label>
+                <span class="def">内置 {{ r.code_default }}</span>
+            </div>
+            {% endfor %}
+            <div class="note">原生联网与 Tavily 互斥：两个都勾上时，保存会自动关掉 Tavily。</div>
+        </div>
+
+        <div class="btns">
+            <button type="submit" class="primary">保存</button>
+        </div>
+    </form>
+
+    <form method="post" action="{% url 'llmchat_defaults_reset' %}" style="margin-top:14px;"
+          onsubmit="return confirm('确定删除后台覆盖值、恢复代码内置默认？这只影响之后新建的会话和「恢复默认设置」。');">
+        {% csrf_token %}
+        <button type="submit" class="ghost">恢复代码内置默认值</button>
+    </form>
+
+    <div class="note" style="margin-top:20px;">
+        注意优先级：用户「上次用过的配置」(<code>chat_user_default</code>) 高于出厂默认。
+        老用户新建会话时会继承他自己上次的设置；如果想让某个用户回到出厂值，
+        需要清掉他在 <code>chat_user_default</code> 里的记录（或让他在会话里点「恢复默认设置」）。
+    </div>
+
+</div>
+</body>
+</html>

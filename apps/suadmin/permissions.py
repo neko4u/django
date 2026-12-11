@@ -20,6 +20,11 @@ PERM_DOWNLOAD_VERSION_EDIT = 'download.version.edit'
 PERM_FRP_GIFT_VIEW = 'frp.gift.view'
 PERM_FRP_GIFT_EDIT = 'frp.gift.edit'
 
+# ---------------- LLM 对话（出厂默认参数） ----------------
+PERM_LLMCHAT_DEFAULTS_VIEW = 'llmchat.defaults.view'
+PERM_LLMCHAT_DEFAULTS_EDIT = 'llmchat.defaults.edit'
+
+
 # ---------------- 论坛（现有 ad_create_comment 那个功能） ----------------
 PERM_FORUM_COMMENT_CREATE = 'forum.comment.create'
 
@@ -39,8 +44,11 @@ ALL_PERMISSIONS = {
     PERM_DOWNLOAD_VERSION_EDIT: '客户端版本 - 上传/上下架',
     PERM_FRP_GIFT_VIEW: 'FRP - 查看注册赠送开关',
     PERM_FRP_GIFT_EDIT: 'FRP - 修改注册赠送开关',
+    PERM_LLMCHAT_DEFAULTS_VIEW: 'LLM 对话 - 查看出厂默认参数',
+    PERM_LLMCHAT_DEFAULTS_EDIT: 'LLM 对话 - 修改出厂默认参数',
 
 }
+
 
 
 def all_codes():
