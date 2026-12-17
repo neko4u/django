@@ -15,7 +15,6 @@ logger = logging.getLogger(__name__)
 
 
 def get_default_provider():
-    logger.info('TESTTTTTTTTTTTT')
     cache_key = 'default_llm_provider'
     provider = cache.get(cache_key)
     if not provider:
@@ -74,6 +73,11 @@ FACTORY_DEFAULTS_KEY = 'chat_factory_defaults'
 FACTORY_NUMERIC_FIELDS = (
     'temperature', 'top_p', 'presence_penalty', 'frequency_penalty', 'max_tokens',
 )
+
+# 单轮原生搜索的软上限：服务端没有「最多搜几次」这类参数，
+# 只能靠提示词约束 + 超了打日志观察（实测一问能打 3~6 次 deep_search）。
+NATIVE_SEARCH_MAX_STEPS = 3
+
 
 
 def get_factory_defaults():
@@ -190,7 +194,9 @@ def estimate_tokens(text):
 _URL_RE = re.compile(r'https?://[^\s<>"\']+')
 
 
-def build_request_payload(config, provider, messages, user_message, native_search=None):
+def build_request_payload(config, provider, messages, user_message, native_search=None,
+                          max_tokens=None):
+
     """按会话配置拼 /chat/completions 的 payload。
 
     规则（踩过的坑都写在里面）：
@@ -216,10 +222,11 @@ def build_request_payload(config, provider, messages, user_message, native_searc
     payload = {
         'model': config.model_name,
         'messages': messages,
-        'max_tokens': config.max_tokens,
+        'max_tokens': max_tokens if max_tokens is not None else config.max_tokens,
         'stream': True,
         'stream_options': {'include_usage': True},
     }
+
 
     if native_search:
         payload['tools'] = [{'type': 'deepseek_web_search'}]
@@ -248,7 +255,36 @@ def build_request_payload(config, provider, messages, user_message, native_searc
     return payload, meta
 
 
+def effective_output_tokens(configured_max_tokens, max_context):
+    """输出上限不能把上下文吃光：最多占上下文一半，且至少给提示词留 1024。
+
+    例：Kimi 的 max_context_tokens=8192，用户 max_tokens 也设成 8192 时，
+    按原来的算法 available_tokens 是负数 -> 历史一条都带不进去，还容易 400。
+    """
+    max_context = max_context or 8192
+    max_output_cap = max(256, min(max_context - 1024, max_context // 2))
+    return min(configured_max_tokens or 0, max_output_cap)
+
+
+def usage_summary(usage):
+    """把 usage 里做成本核算要用的字段挑出来（缓存命中 / 推理 token 都在里面）。"""
+    if not isinstance(usage, dict):
+        return {}
+    prompt_details = usage.get('prompt_tokens_details') or {}
+    completion_details = usage.get('completion_tokens_details') or {}
+    return {
+        'prompt_tokens': usage.get('prompt_tokens', 0),
+        'completion_tokens': usage.get('completion_tokens', 0),
+        'total_tokens': usage.get('total_tokens', 0),
+        'cached_tokens': prompt_details.get('cached_tokens', 0),
+        'reasoning_tokens': completion_details.get('reasoning_tokens', 0),
+        'prompt_cache_hit_tokens': usage.get('prompt_cache_hit_tokens', 0),
+        'prompt_cache_miss_tokens': usage.get('prompt_cache_miss_tokens', 0),
+    }
+
+
 def compact_tool_event(event):
+
     """把流式里的 server_tool_event 压成前端够用的最小结构。"""
     if not isinstance(event, dict):
         return {}
@@ -322,7 +358,13 @@ def strip_blocks_for_storage(blocks):
     if slim_ann:
         out['annotations'] = slim_ann
 
+    # 成本字段（缓存命中 / 推理 token）跟着 blocks 一起存，不用改表
+    usage = blocks.get('usage')
+    if isinstance(usage, dict) and usage:
+        out['usage'] = usage
+
     return out
+
 
 
 def create_conversation(uid):
@@ -531,6 +573,14 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
             % _now_bj.strftime('%Y年%m月%d日')
         ) + '\n\n' + system_prompt
 
+        # 原生联网：给个软上限，避免一问打十几次 deep_search（延迟和 token 都翻倍）
+        if native_search:
+            system_prompt += (
+                '\n\n【搜索约束】本轮最多执行 %d 次搜索或读链接；'
+                '信息够用就直接作答，不要为同一个问题反复搜索。' % NATIVE_SEARCH_MAX_STEPS
+            )
+
+
 
 
 
@@ -539,9 +589,14 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
             all_messages.pop()
 
         max_context = provider.max_context_tokens if provider.max_context_tokens else 8192
-        output_tokens = config.max_tokens
+        effective_max_tokens = effective_output_tokens(config.max_tokens, max_context)
+        if effective_max_tokens < config.max_tokens:
+            logger.info('会话 %s 的 max_tokens=%s 超过上下文可用值，本次降为 %s（上下文 %s）',
+                        conversation_id, config.max_tokens, effective_max_tokens, max_context)
+        output_tokens = effective_max_tokens
         system_tokens = estimate_tokens(system_prompt)
-        available_tokens = max_context - output_tokens - system_tokens - 100
+        available_tokens = max(0, max_context - output_tokens - system_tokens - 100)
+
 
         messages = [{"role": "system", "content": system_prompt}]
         total_tokens = system_tokens
@@ -582,7 +637,9 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
 
         # payload 统一在这里拼：原生服务端工具 / 本地 function calling 二选一
         payload, native = build_request_payload(
-            config, provider, messages, user_message, native_search=native_search)
+            config, provider, messages, user_message, native_search=native_search,
+            max_tokens=effective_max_tokens)
+
         native_mode = native['native_mode']
         use_tools = bool(config.tools_enabled) and not native_mode
         use_tavily = bool(config.tavily_search_enabled) and not native_mode
@@ -603,12 +660,10 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                     tools.append(clean_tool)
         logger.info('payload 模式: native_mode=%s take_over_sampling=%s thinking=%s safety=%s has_url=%s',
                     native_mode, native['takeover'], native['thinking'], native['safety'], native['has_url'])
-        logger.info(f"raw_tools count: {len(raw_tools)}")
-        logger.info(f"filtered tools count: {len(tools)}")
+        logger.info('tools: 候选 %d 个，命中 %d 个', len(raw_tools), len(tools))
         if tools and not native_mode:
             payload['tools'] = tools
             payload['tool_choice'] = 'auto'
-            logger.info(f"final tools payload: {json.dumps(tools)}")
         # # logger.info(f"Final payload keys: {list(payload.keys())}")
         # if 'tools' in payload:
         #     logger.info(f"Tools in payload: {json.dumps(payload['tools'], ensure_ascii=False)}")
@@ -711,6 +766,15 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         if native_blocks.get('annotations'):
             yield json.dumps({'citations': native_blocks['annotations']}, ensure_ascii=False)
 
+        # 成本字段（缓存命中 / 推理 token）+ 搜索步数观察
+        if usage_info:
+            native_blocks['usage'] = usage_summary(usage_info)
+        _steps = len(native_blocks.get('server_tool_calls') or [])
+        if _steps > NATIVE_SEARCH_MAX_STEPS:
+            logger.info('会话 %s 本轮服务端工具步数 %d，超过建议上限 %d',
+                        conversation_id, _steps, NATIVE_SEARCH_MAX_STEPS)
+
+
         # assistant_content = ''.join(full_content)
         # assistant_reasoning = ''.join(full_reasoning)
 
@@ -772,7 +836,7 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                 'model': config.model_name,
                 'messages': messages,
                 'temperature': config.temperature,
-                'max_tokens': config.max_tokens,
+                'max_tokens': effective_max_tokens,
                 'top_p': config.top_p,
                 'presence_penalty': config.presence_penalty,
                 'frequency_penalty': config.frequency_penalty,
@@ -828,6 +892,8 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
 
             # 保存第二次生成的 assistant 消息
             final_assistant = ''.join(final_content)
+            if second_usage:
+                native_blocks['usage'] = usage_summary(second_usage)
             Message.objects.create(
                 conversation=conv,
                 role='assistant',
