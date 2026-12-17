@@ -971,7 +971,7 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
 
             update_task_status(task, 'completed')
 
-            if conv.title == '新对话':
+            if untitled:
                 yield json.dumps({'need_title': True})
     finally:                                # <--- 新增
         conv.is_generating = False
