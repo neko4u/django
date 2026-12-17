@@ -195,7 +195,8 @@ _URL_RE = re.compile(r'https?://[^\s<>"\']+')
 
 
 def build_request_payload(config, provider, messages, user_message, native_search=None,
-                          max_tokens=None):
+                          max_tokens=None, enable_title=False):
+
 
     """按会话配置拼 /chat/completions 的 payload。
 
@@ -217,7 +218,8 @@ def build_request_payload(config, provider, messages, user_message, native_searc
     safety_on = bool(getattr(config, 'safety_check_enabled', False))
 
     native_mode = bool(native_search or read_url_on)
-    takeover = bool(native_mode or safety_on)
+    # 文档：声明 tools / safety_check=high / title.enabled 时，采样参数由服务端接管
+    takeover = bool(native_mode or safety_on or enable_title)
 
     payload = {
         'model': config.model_name,
@@ -236,6 +238,9 @@ def build_request_payload(config, provider, messages, user_message, native_searc
         payload['thinking'] = {'type': 'enabled'}
     if safety_on:
         payload['safety_check'] = {'level': 'high'}
+    if enable_title:
+        payload['title'] = {'enabled': True}
+
 
     if not takeover:
         payload['temperature'] = config.temperature
@@ -266,7 +271,20 @@ def effective_output_tokens(configured_max_tokens, max_context):
     return min(configured_max_tokens or 0, max_output_cap)
 
 
+def extract_server_title(raw):
+    """服务端返回的 title 字段可能是字符串，也可能是 {'title': '...'} 这种对象，两种都认。"""
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, dict):
+        for key in ('title', 'text', 'content'):
+            val = raw.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ''
+
+
 def usage_summary(usage):
+
     """把 usage 里做成本核算要用的字段挑出来（缓存命中 / 推理 token 都在里面）。"""
     if not isinstance(usage, dict):
         return {}
@@ -521,6 +539,10 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         Message.objects.create(conversation=conv, role='user', content=user_message)
         config = ConversationConfig.objects.get(conversation=conv)
 
+        # 新会话的第一条回复：顺手让服务端生成标题（末帧 delta.title），省掉单独一次 LLM 调用
+        untitled = (conv.title == '新对话')
+
+
         # 会话里存的模型名可能已经下线（例如 gpt-3.5-turbo / kimi-latest），原样发出去会 400。
         # 这里回落到当前可用的模型，并就地纠正会话配置；同时补发一次 model_switched 事件，
         # 前端目前不渲染也不影响。
@@ -638,7 +660,8 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         # payload 统一在这里拼：原生服务端工具 / 本地 function calling 二选一
         payload, native = build_request_payload(
             config, provider, messages, user_message, native_search=native_search,
-            max_tokens=effective_max_tokens)
+            max_tokens=effective_max_tokens, enable_title=untitled)
+
 
         native_mode = native['native_mode']
         use_tools = bool(config.tools_enabled) and not native_mode
@@ -694,7 +717,9 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         tool_calls_buffer = {}
         usage_info = None
         native_blocks = {'server_tool_calls': [], 'annotations': []}
+        server_title = None
         stop_key = f'stop_flag:{conversation_id}'
+
 
         for line in response.iter_lines():
             if not line:
@@ -720,6 +745,11 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                         yield json.dumps({'tool_event': compact_tool_event(ste)}, ensure_ascii=False)
 
                     delta = choice['delta']
+
+                    # 服务端标题在末帧的 delta 里（只有首轮开了 title.enabled 才有）
+                    if delta.get('title'):
+                        server_title = delta['title']
+
 
                     # 完整的 server_tool_calls / annotations 只出现在带 finish_reason 的最后一个 chunk
                     if delta.get('server_tool_calls'):
@@ -766,9 +796,22 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         if native_blocks.get('annotations'):
             yield json.dumps({'citations': native_blocks['annotations']}, ensure_ascii=False)
 
+        # 标题：服务端给了就用，没给就取用户这句话前 10 个字兜底，不再单独调 LLM
+        if untitled:
+            new_title = extract_server_title(server_title)
+            if not new_title:
+                _head = (user_message or '').strip()[:10]
+                new_title = (_head + '...') if _head else '新对话'
+            elif len(new_title) > 30:
+                new_title = new_title[:30]
+            conv.title = new_title
+            conv.save(update_fields=['title'])
+            logger.info('会话 %s 标题（首轮）：%s', conversation_id, new_title)
+
         # 成本字段（缓存命中 / 推理 token）+ 搜索步数观察
         if usage_info:
             native_blocks['usage'] = usage_summary(usage_info)
+
         _steps = len(native_blocks.get('server_tool_calls') or [])
         if _steps > NATIVE_SEARCH_MAX_STEPS:
             logger.info('会话 %s 本轮服务端工具步数 %d，超过建议上限 %d',
@@ -906,7 +949,7 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
             )
 
             update_task_status(task, 'completed')
-            if conv.title == '新对话':
+            if untitled:
                 yield json.dumps({'need_title': True})
             return
 
@@ -959,6 +1002,10 @@ def generate_title(conversation_id, uid):
     except Conversation.DoesNotExist:
         logger.warning(f"generate_title: 对话 {conversation_id} 不存在或不属于用户 {uid}")
         return False
+    # 标题已经在首轮流式里由服务端生成（或兜底写好），这里只把结果交回前端，不再调 LLM
+    if conv.title and conv.title != '新对话':
+        return conv.title
+
     # 获取首条用户消息作为标题生成的素材
     first_msg = Message.objects.filter(conversation=conv, role='user').first()
     if not first_msg:
