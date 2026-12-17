@@ -70,7 +70,11 @@
         box.innerHTML = st.order.map(function (key) {
             const s = st.steps[key];
             const label = KIND_LABEL[s.kind] || '联网';
-            const target = s.query ? '：' + esc(s.query) : '';
+            let target = s.query ? '：' + esc(s.query) : '';
+            if (s.kind === 'read_link' && s.query) {
+                try { target = '：' + esc(new URL(s.query).hostname.replace(/^www\./, '')); } catch (e) { /* 保持原样 */ }
+            }
+
             const done = s.status && s.status !== 'in_progress' && s.status !== 'started';
             const err = s.error ? '<span class="err">' + esc(s.error) + '</span>' : '';
             return '<div class="search-step">'
@@ -99,15 +103,16 @@
     function onEvent(msgDiv, ev) {
         if (!msgDiv || !ev) return;
         const st = state(msgDiv);
-        const kind = ev.kind || 'search';
-        const key = (ev.step == null ? 0 : ev.step) + '|' + kind;
+        const step = (ev.step == null ? 0 : ev.step);
+        const key = 's' + step;          // 按 step 归并：call_started / call_completed 同一行
 
         if (!st.steps[key]) {
-            st.steps[key] = { kind: kind, query: '', status: '' };
+            st.steps[key] = { kind: '', query: '', status: '' };
             st.order.push(key);
         }
         const cur = st.steps[key];
-        if (ev.query) cur.query = ev.query;
+        if (ev.kind) cur.kind = ev.kind;                 // 以最后到达的为准
+        if (ev.query && !cur.query) cur.query = ev.query; // 先到的非空 query 保留
         if (ev.status) cur.status = ev.status;
         if (ev.error) cur.error = ev.error;
 

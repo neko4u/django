@@ -92,10 +92,12 @@ def get_factory_defaults():
 
     merged = dict(DEFAULT_PARAMS)
     if isinstance(data, dict):
-        for key in DEFAULT_PARAMS:
+        # 只接受采样参数；老记录里若存过开关，一律忽略（开关不走出厂默认）
+        for key in FACTORY_NUMERIC_FIELDS:
             if key in data:
                 merged[key] = data[key]
     return merged
+
 
 
 def config_to_dict(config):
@@ -451,8 +453,14 @@ def update_config(conversation_id, uid, patch, rev=None, sync_default=True):
 
 
 def reset_config(conversation_id, uid):
-    """恢复出厂默认参数（不重置模型，模型由用户自己选）。"""
-    return update_config(conversation_id, uid, get_factory_defaults(), rev=None, sync_default=True)
+    """恢复出厂默认的采样参数。
+
+    只重置「高级设置」里的那几项；模型，以及上方的功能开关
+    （联网搜索 / Tavily / 深度思考 / 安全校验 / 高级功能）都保持用户当前选择不动。
+    """
+    patch = {k: v for k, v in get_factory_defaults().items() if k in FACTORY_NUMERIC_FIELDS}
+    return update_config(conversation_id, uid, patch, rev=None, sync_default=True)
+
 
 
 def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=False):
@@ -508,12 +516,21 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         else:
             system_prompt = "You are a helpful assistant."
 
-        # 注入真实当前日期。模型自己不知道今天几号，会推断错日期，
-        # 然后据此把上一轮靠搜索得到的正确答案判成「虚构」并道歉（已实测复现）。
-        try:
-            _now = timezone.localtime()
-        except Exception:
-            _now = timezone.now()
+        # 注入真实当前日期（固定东八区，不依赖 USE_TZ / 容器系统时区）。
+        # 模型自己不知道今天几号，会推断错日期，进而把上一轮靠搜索得到的正确答案
+        # 判成「尚未发生 / 虚构」并道歉（已实测复现）。
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        _now_bj = _dt.now(_tz(_td(hours=8)))
+        system_prompt = (
+            '当前真实日期：%s（北京时间，以这句为准，不要自己推断日期）。'
+            '你的训练数据有截止时间，涉及近期事件以联网搜索结果为准，搜索到的事实优先于你的训练数据；'
+            '除非用户明确指出错误，否则不要主动宣称你之前的回答是错误的。'
+            % _now_bj.strftime('%Y年%m月%d日')
+        ) + '\n\n' + system_prompt
+
+
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        _now = _dt.now(_tz(_td(hours=8)))   # 固定东八区
         system_prompt = (
             '当前真实日期：%s（以这句为准，不要自己推断日期）。'
             '你的训练数据有截止时间，涉及近期事件以联网搜索结果为准，搜索到的事实优先于你的训练数据；'

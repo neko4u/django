@@ -80,8 +80,8 @@
             {% endif %}
         </div>
         <div class="note">
-            这组值作用于：<b>新建会话的初始参数</b>，以及会话里点「恢复默认设置」时写回去的值。<br>
-            已有会话当前的配置不会被改动；保存后立即生效，不需要重启服务。
+            这组值作用于：<b>新建会话的采样参数</b>，以及会话里点「恢复默认设置」时写回去的值。<br>
+            不会改动已有会话的当前配置，也不会影响任何功能开关；保存后立即生效，不需要重启服务。
         </div>
     </div>
 
@@ -101,18 +101,13 @@
         </div>
 
         <div class="card">
-            <div class="state" style="margin-bottom:8px;"><b>开关</b></div>
-            {% for r in bool_rows %}
-            <div class="row">
-                <label class="switch">
-                    <input type="checkbox" name="{{ r.key }}" {% if r.checked %}checked{% endif %}>
-                    {{ r.label }}
-                </label>
-                <span class="def">内置 {{ r.code_default }}</span>
+            <div class="note">
+                这里只调整「高级设置」里的采样参数。上方的功能开关（联网搜索 / Tavily 搜索 /
+                深度思考 / 安全校验 / 高级功能）<b>不在出厂默认里</b>，由每个会话自己控制，
+                改这里不会替用户打开任何开关。
             </div>
-            {% endfor %}
-            <div class="note">原生联网与 Tavily 互斥：两个都勾上时，保存会自动关掉 Tavily。</div>
         </div>
+
 
         <div class="btns">
             <button type="submit" class="primary">保存</button>

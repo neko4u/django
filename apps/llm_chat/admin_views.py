@@ -21,7 +21,13 @@ from apps.suadmin.permissions import (
 )
 
 from .models import ChatSetting
-from .services import DEFAULT_PARAMS, FACTORY_DEFAULTS_KEY, get_factory_defaults
+from .services import (
+    DEFAULT_PARAMS,
+    FACTORY_DEFAULTS_KEY,
+    FACTORY_NUMERIC_FIELDS,
+    get_factory_defaults,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -34,14 +40,9 @@ NUM_FIELDS = {
     'max_tokens': ('Max Tokens', 1.0, 65536.0, True, '单次回复上限（token）'),
 }
 
-# 开关型参数：key -> 中文名
-BOOL_FIELDS = {
-    'web_search_enabled': '联网搜索（DeepSeek 原生）',
-    'tavily_search_enabled': 'Tavily 搜索（函数工具）',
-    'thinking_enabled': '深度思考',
-    'safety_check_enabled': '安全校验',
-    'tools_enabled': '高级功能（tools 调用）',
-}
+# 功能开关（联网搜索 / Tavily / 深度思考 / 安全校验 / 高级功能）故意不放进出厂默认：
+# 后台一勾就会让所有人的新会话默认打开，误操作代价太大。开关由每个会话自己控制。
+
 
 def _fmt_number(value):
     """把 1.0 显示成 1，0.7 显示成 0.7 —— 别在界面上出现 65536.0。"""
@@ -68,21 +69,12 @@ def _render(request, values, errors=None):
             'code_default': _fmt_number(DEFAULT_PARAMS[key]),
         })
 
-    bool_rows = []
-    for key, label in BOOL_FIELDS.items():
-        bool_rows.append({
-            'key': key,
-            'label': label,
-            'checked': bool(values.get(key, DEFAULT_PARAMS[key])),
-            'code_default': '开' if DEFAULT_PARAMS[key] else '关',
-        })
-
     return render(request, 'llm_chat/admin/defaults.html', {
         'num_rows': num_rows,
-        'bool_rows': bool_rows,
         'row': row,
         'errors': errors or [],
     })
+
 
 @require_perm(PERM_LLMCHAT_DEFAULTS_VIEW)
 def defaults_index(request):
@@ -113,20 +105,14 @@ def defaults_save(request):
             continue
         values[key] = int(round(val)) if is_int else round(val, 4)
 
-    for key in BOOL_FIELDS:
-        values[key] = (request.POST.get(key) or '') in ('on', '1', 'true', 'True')
-
     if errors:
         display = get_factory_defaults()
         display.update(values)
         return _render(request, display, errors)
 
-    if values.get('web_search_enabled') and values.get('tavily_search_enabled'):
-        values['tavily_search_enabled'] = False
-        messages.warning(request, '原生联网与 Tavily 搜索不能同时开启，已自动关掉 Tavily。')
+    # 只存「高级设置」里的 5 个采样参数，不碰任何功能开关
+    payload = {key: values[key] for key in FACTORY_NUMERIC_FIELDS}
 
-    # 只存 DEFAULT_PARAMS 里的 5 个数值 + 5 个开关，不多也不少
-    payload = {key: values[key] for key in DEFAULT_PARAMS}
 
     uid = (request.session.get('info') or {}).get('uid') or ''
     ChatSetting.objects.update_or_create(
@@ -139,8 +125,8 @@ def defaults_save(request):
     logger.info('出厂默认参数已更新：%s（操作人 uid=%s）', payload, uid)
     messages.success(
         request,
-        '已保存。之后新建会话的初始参数、以及会话里点「恢复默认设置」都会用这组值；'
-        '已有会话的当前配置不受影响。',
+        '已保存。之后新建会话的采样参数、以及会话里点「恢复默认设置」都会用这组值；'
+        '功能开关（联网搜索 / Tavily / 深度思考 / 安全校验）不受影响，由每个会话自己控制。',
     )
     return redirect('llmchat_defaults_index')
 
