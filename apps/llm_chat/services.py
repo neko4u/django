@@ -71,6 +71,9 @@ DEFAULT_PARAMS = {
 }
 
 FACTORY_DEFAULTS_KEY = 'chat_factory_defaults'
+FACTORY_NUMERIC_FIELDS = (
+    'temperature', 'top_p', 'presence_penalty', 'frequency_penalty', 'max_tokens',
+)
 
 
 def get_factory_defaults():
@@ -529,14 +532,6 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         ) + '\n\n' + system_prompt
 
 
-        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-        _now = _dt.now(_tz(_td(hours=8)))   # 固定东八区
-        system_prompt = (
-            '当前真实日期：%s（以这句为准，不要自己推断日期）。'
-            '你的训练数据有截止时间，涉及近期事件以联网搜索结果为准，搜索到的事实优先于你的训练数据；'
-            '除非用户明确指出错误，否则不要主动宣称你之前的回答是错误的。'
-            % _now.strftime('%Y年%m月%d日')
-        ) + '\n\n' + system_prompt
 
 
         all_messages = list(Message.objects.filter(conversation=conv).order_by('-created_at'))
