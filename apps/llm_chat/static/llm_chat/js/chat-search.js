@@ -1,17 +1,15 @@
 /* ============================================================
- * 联网搜索过程与来源展示（阶段 5A）
+ * 联网搜索过程、来源与正文角标（阶段 5B）
  *
  * 后端 SSE 会推两种事件：
  *   {"tool_event": {type, step, kind, query, status, page, sources, error}}
- *       对应 DeepSeek 的 server_tool_event（call_started / call_completed）
  *   {"citations": [{type,url,title,start_index,end_index}, ...]}
- *       对应最后一个 chunk 里的 annotations
  *
- * 历史消息从 /messages/ 回来时带 blocks（server_tool_calls + annotations），
- * 用 ChatSearch.restore() 还原成同样的样子。
- *
- * 注意：这一步只把来源**列在正文下方**，不往正文里插角标。
- * 角标要按 Unicode 码点切正文，必须在 Markdown 终稿渲染后做，放到阶段 5B。
+ * 角标口径：annotations 的 start_index / end_index 是「原始正文的 Unicode 码点下标」，
+ * 不是 UTF-16 下标、也不是渲染后的 HTML 位置。所以做法是：
+ *   把 <sup>[n]</sup> 直接插进**原始 markdown 文本**（按码点切），
+ *   最后整段再跑一次 marked.parse —— 这样不会因为 markdown 语法被吃掉而错位。
+ * 代码块 / 行内代码里的位置跳过，避免把代码弄脏。
  * ============================================================ */
 (function () {
     const KIND_LABEL = {
@@ -34,7 +32,7 @@
 
     function state(msgDiv) {
         if (!msgDiv._searchState) {
-            msgDiv._searchState = { steps: {}, order: [], sources: [] };
+            msgDiv._searchState = { steps: {}, order: [], sources: [], annotations: [] };
         }
         return msgDiv._searchState;
     }
@@ -74,7 +72,6 @@
             if (s.kind === 'read_link' && s.query) {
                 try { target = '：' + esc(new URL(s.query).hostname.replace(/^www\./, '')); } catch (e) { /* 保持原样 */ }
             }
-
             const done = s.status && s.status !== 'in_progress' && s.status !== 'started';
             const err = s.error ? '<span class="err">' + esc(s.error) + '</span>' : '';
             return '<div class="search-step">'
@@ -111,8 +108,8 @@
             st.order.push(key);
         }
         const cur = st.steps[key];
-        if (ev.kind) cur.kind = ev.kind;                 // 以最后到达的为准
-        if (ev.query && !cur.query) cur.query = ev.query; // 先到的非空 query 保留
+        if (ev.kind) cur.kind = ev.kind;                  // 以最后到达的为准
+        if (ev.query && !cur.query) cur.query = ev.query;  // 先到的非空 query 保留
         if (ev.status) cur.status = ev.status;
         if (ev.error) cur.error = ev.error;
 
@@ -125,11 +122,71 @@
 
     function onCitations(msgDiv, citations) {
         if (!msgDiv || !citations || !citations.length) return;
+        const st = state(msgDiv);
+        citations.forEach(function (a) {
+            if (a && a.url) st.annotations.push(a);
+        });
         addSources(msgDiv, citations);
         renderSources(msgDiv);
     }
 
-    function restore(msgDiv, blocks) {
+    // 把 [n] 插进原始正文（码点下标），再整体重新渲染 markdown
+    function applyCitations(msgDiv, rawText) {
+        if (!msgDiv || !rawText) return;
+        const st = state(msgDiv);
+        const anns = st.annotations || [];
+        if (!anns.length) return;
+        const content = msgDiv.querySelector('.content');
+        if (!content) return;
+
+        const numByUrl = {};
+        st.sources.forEach(function (s, i) { numByUrl[s.url] = i + 1; });
+
+        const pts = Array.from(rawText);
+        function toCp(utf16Idx) { return Array.from(rawText.slice(0, utf16Idx)).length; }
+
+        // 代码块 / 行内代码区间（换算成码点下标）
+        const ranges = [];
+        let m;
+        const fence = /```[\s\S]*?```/g;
+        while ((m = fence.exec(rawText))) ranges.push([toCp(m.index), toCp(m.index + m[0].length)]);
+        const tick = /`[^`\n]*`/g;
+        while ((m = tick.exec(rawText))) ranges.push([toCp(m.index), toCp(m.index + m[0].length)]);
+        function protectedAt(pos) {
+            for (let i = 0; i < ranges.length; i++) {
+                if (pos >= ranges[i][0] && pos < ranges[i][1]) return true;
+            }
+            return false;
+        }
+
+        const marks = [];
+        const seen = {};
+        anns.forEach(function (a) {
+            const n = numByUrl[a.url];
+            if (!n) return;
+            let pos = (a.end_index != null) ? a.end_index : a.start_index;
+            if (pos == null) return;
+            pos = Math.max(0, Math.min(pts.length, pos));
+            if (protectedAt(pos)) return;
+            const key = pos + '|' + n;
+            if (seen[key]) return;
+            seen[key] = 1;
+            marks.push({ pos: pos, n: n });
+        });
+        if (!marks.length) return;
+
+        marks.sort(function (x, y) { return y.pos - x.pos; });   // 从后往前插，前面下标不漂移
+        marks.forEach(function (mk) {
+            pts.splice(mk.pos, 0, '<sup class="cite" data-n="' + mk.n + '">[' + mk.n + ']</sup>');
+        });
+
+        content.innerHTML = marked.parse(pts.join(''));
+        if (window.hljs) {
+            content.querySelectorAll('pre code').forEach(function (b) { hljs.highlightElement(b); });
+        }
+    }
+
+    function restore(msgDiv, blocks, rawText) {
         if (!msgDiv || !blocks) return;
         (blocks.server_tool_calls || []).forEach(function (step) {
             (step.calls || []).forEach(function (call) {
@@ -149,11 +206,24 @@
         if (blocks.annotations && blocks.annotations.length) {
             onCitations(msgDiv, blocks.annotations);
         }
+        if (rawText) applyCitations(msgDiv, rawText);
     }
+
+    // 点角标 -> 打开对应来源
+    document.addEventListener('click', function (ev) {
+        const t = ev.target && ev.target.closest ? ev.target.closest('sup.cite') : null;
+        if (!t) return;
+        const n = parseInt(t.getAttribute('data-n'), 10);
+        const msgDiv = t.closest('.message');
+        const st = msgDiv ? state(msgDiv) : null;
+        const src = st && st.sources[n - 1];
+        if (src && src.url) window.open(src.url, '_blank', 'noopener');
+    });
 
     window.ChatSearch = {
         onEvent: onEvent,
         onCitations: onCitations,
+        applyCitations: applyCitations,
         restore: restore
     };
 })();

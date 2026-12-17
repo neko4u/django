@@ -114,6 +114,7 @@ def get_messages(request, conversation_id):
             'content': m.content,
             'created_at': m.created_at.isoformat(),
             'blocks': m.blocks or {},
+            'reasoning_content': m.reasoning_content or '',
         } for m in msgs],
         'is_generating' : is_generating
     }

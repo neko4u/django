@@ -128,11 +128,15 @@ async function loadConversation(id) {
     chatEl.innerHTML = '';
     messages.forEach(msg => {
         const el = addMessageToUI(msg.role, msg.content);
-        // 历史消息里的服务端工具块（搜索过程 + 来源）一并还原
+        if (msg.role === 'assistant' && msg.reasoning_content) {
+            addThinkingBlock(el, msg.reasoning_content, false);
+        }
+        // 历史消息里的服务端工具块（搜索过程 + 来源 + 正文角标）一并还原
         if (msg.role === 'assistant' && msg.blocks && window.ChatSearch) {
-            window.ChatSearch.restore(el, msg.blocks);
+            window.ChatSearch.restore(el, msg.blocks, msg.content);
         }
     });
+
     chatEl.scrollTop = chatEl.scrollHeight;
 
     userScrolledUp = false;
@@ -274,6 +278,8 @@ async function sendMessage() {
     streamAbortControllers[sendingConversationId] = abortController;
 
     let assistantContent = '';
+    let assistantReasoning = '';
+
     try {
         // 发送时把未落盘的配置一起带上：服务端在同一事务里先落库再生成，
         // 保证「页面显示的参数」= 「这次生成实际用的参数」= 「库里存的参数」
@@ -338,8 +344,17 @@ async function sendMessage() {
                             }
                             break;
                         }
+                        // 深度思考（流式展开，回答结束后折叠）
+                        if (data.reasoning) {
+                            assistantReasoning += data.reasoning;
+                            if (currentConversationId === sendingConversationId) {
+                                const msgDiv = document.querySelector('#chat-messages .message.assistant:last-child');
+                                if (msgDiv) addThinkingBlock(msgDiv, assistantReasoning, true);
+                            }
+                        }
                         // 正常内容流
                         if (data.content) {
+
                             assistantContent += data.content;
                             // 仅当用户正在查看该会话时才更新 UI
                             if (currentConversationId === sendingConversationId) {
@@ -360,7 +375,12 @@ async function sendMessage() {
                             const msgDiv = document.querySelector('#chat-messages .message.assistant:last-child');
                             if (msgDiv) {
                                 if (data.tool_event) window.ChatSearch.onEvent(msgDiv, data.tool_event);
-                                if (data.citations) window.ChatSearch.onCitations(msgDiv, data.citations);
+                                if (data.citations) {
+                                    window.ChatSearch.onCitations(msgDiv, data.citations);
+                                    // 角标要等正文完整后按「码点下标」插进原始 markdown 再重渲染
+                                    window.ChatSearch.applyCitations(msgDiv, assistantContent);
+                                }
+
                             }
                         }
                         // 需要自动生成标题
@@ -382,7 +402,13 @@ async function sendMessage() {
             if (lastAssistant) lastAssistant.innerHTML = '<span style="color:var(--danger);">网络错误，请重试</span>';
         }
     } finally {
+        // 生成结束：把深度思考折叠起来
+        if (currentConversationId === sendingConversationId) {
+            const box = document.querySelector('#chat-messages .message.assistant:last-child .thinking-block');
+            if (box) box.open = false;
+        }
         // 清理状态，使用固化的会话 ID
+
         delete streamAbortControllers[sendingConversationId];
         if (activeStreamConversationId === sendingConversationId) {
             activeStreamConversationId = null;
@@ -674,6 +700,26 @@ async function updateToolCallToggle() {
     }
 }
 
+
+// 深度思考折叠块（流式时展开，结束后折叠；历史消息默认折叠）
+function addThinkingBlock(msgDiv, text, open) {
+    let box = msgDiv.querySelector('.thinking-block');
+    if (!box) {
+        box = document.createElement('details');
+        box.className = 'thinking-block';
+        const sum = document.createElement('summary');
+        sum.textContent = '深度思考';
+        const body = document.createElement('div');
+        body.className = 'thinking-body';
+        box.appendChild(sum);
+        box.appendChild(body);
+        const content = msgDiv.querySelector('.content');
+        if (content) msgDiv.insertBefore(box, content); else msgDiv.appendChild(box);
+    }
+    box.querySelector('.thinking-body').textContent = text || '';
+    box.open = !!open;
+    return box;
+}
 
 function addMessageToUI(role, content) {
     const chatEl = document.getElementById('chat-messages');

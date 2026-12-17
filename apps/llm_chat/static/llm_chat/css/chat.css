@@ -647,3 +647,44 @@ input:disabled + .toggle-label {
 .src-list a { color: var(--accent); text-decoration: none; }
 .src-list a:hover { text-decoration: underline; }
 .src-host { color: var(--text-secondary); font-size: 11px; margin-left: 6px; }
+
+/* ===== 正文角标 + 深度思考折叠 ===== */
+sup.cite {
+    font-size: 11px;
+    line-height: 1;
+    color: var(--accent);
+    cursor: pointer;
+    margin: 0 1px;
+    vertical-align: super;
+    user-select: none;
+}
+sup.cite:hover { text-decoration: underline; }
+
+.thinking-block {
+    width: 100%;
+    margin: 0 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-secondary);
+    font-size: 13px;
+}
+.thinking-block > summary {
+    cursor: pointer;
+    padding: 8px 12px;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    list-style: none;
+    user-select: none;
+}
+.thinking-block > summary::-webkit-details-marker { display: none; }
+.thinking-block > summary::before { content: '\25B8 '; }
+.thinking-block[open] > summary::before { content: '\25BE '; }
+.thinking-body {
+    padding: 0 12px 10px;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    line-height: 1.7;
+    max-height: 320px;
+    overflow-y: auto;
+}
+
