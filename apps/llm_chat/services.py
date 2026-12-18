@@ -283,7 +283,18 @@ def extract_server_title(raw):
     return ''
 
 
+def looks_like_dsml(text):
+    """模型偶尔把工具调用写成了文本（<｜｜DSML｜｜ calls>…）。
+
+    竖线有全角（U+FF5C）和半角两种写法，统一成半角再判断。
+    """
+    if not text:
+        return False
+    return '||DSML||' in text.replace('｜', '|')
+
+
 def usage_summary(usage):
+
 
     """把 usage 里做成本核算要用的字段挑出来（缓存命中 / 推理 token 都在里面）。"""
     if not isinstance(usage, dict):

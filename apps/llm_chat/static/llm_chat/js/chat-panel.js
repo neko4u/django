@@ -215,7 +215,7 @@ function panelBindEvents() {
                 if (tavily && tavily.checked) {
                     tavily.checked = false;
                     panelMarkDirty('tavily_search_enabled', false);
-                    toast('已切换到原生联网搜索（两种联网不能同时开）');
+                    toast('已切换到原生搜索（两种搜索不能同时开）', 'info');
                 }
             }
             panelMarkDirty('web_search_enabled', webSearch.checked);
@@ -231,7 +231,7 @@ function panelBindEvents() {
                 if (ws && ws.checked) {
                     ws.checked = false;
                     panelMarkDirty('web_search_enabled', false);
-                    toast('已切换到 Tavily 搜索（两种联网不能同时开）');
+                    toast('已切换到 Tavily 搜索（两种搜索不能同时开）', 'info');
                 }
             }
             panelMarkDirty('tavily_search_enabled', tavily.checked);
@@ -404,7 +404,7 @@ async function panelFlushSave(targetConvId) {
                 pendingPatch = {};
                 panelRetryCount = 0;
                 panelSetSaveState('已在别处修改，已刷新', 'warn');
-                toast('配置已在别处修改，已为你刷新', 'warn');
+                toast('配置已在别处修改，已为你刷新', 'info');
                 return true;
             }
             if (!resp.ok) throw new Error('save failed: ' + resp.status);
@@ -464,9 +464,9 @@ async function panelResetConfig() {
         pendingPatch = {};
         panelApplyConfig(data.config);
         panelSetSaveState('已保存', 'ok');
-        toast('已恢复默认设置');
+        toast('已恢复默认设置', 'success');
     } catch (e) {
-        toast('恢复默认设置失败，请重试', 'warn');
+        toast('恢复默认设置失败，请重试', 'error');
     } finally {
         if (btn) btn.disabled = false;
     }
@@ -490,7 +490,7 @@ function onConfigConflict(payload) {
     pendingPatch = {};
     if (payload && payload.config) panelApplyConfig(payload.config);
     panelSetSaveState('已在别处修改，已刷新', 'warn');
-    toast('配置已在别处修改，已刷新，请重新发送', 'warn');
+    toast('配置已在别处修改，已刷新，请重新发送', 'info');
 }
 
 function onSendSucceededWithPatch() {
