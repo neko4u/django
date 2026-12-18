@@ -36,7 +36,7 @@
         }
 
         if (pid === '') {
-            alert('需要输入pid!');
+            toast('需要输入 pid', 'error');
             return;
         }
 
@@ -57,7 +57,7 @@
             if (data.status === 'success'){
                 document.getElementById('pid_input').value = '';
                 document.getElementById('pid_num_input').value = '';
-                alert("生成成功");
+                toast('生成成功', 'success');
             }
         })
     }
@@ -125,5 +125,6 @@
             <tbody></tbody>
         </table>
     </div>
+    <script src="{% static 'js/toast.js' %}"></script>
 </body>
 </html>

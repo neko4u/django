@@ -760,6 +760,12 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                     content = delta.get('content', '')
                     if content:
                         full_content.append(content)
+                        # 模型把工具调用写成 <｜｜DSML｜｜…> 文本时立刻停：别推给前端，也别落库
+                        if 'DSML' in content and (use_tools or use_tavily) and looks_like_dsml(''.join(full_content)):
+                            logger.error('流式内容里出现 DSML 工具调用文本，已中断（会话 %s）', conversation_id)
+                            update_task_status(task, 'failed', error='模型工具调用异常，请重试')
+                            yield json.dumps({'error': '工具调用异常，请重试或关闭高级功能'})
+                            return
                         yield json.dumps({'content': content})
                     reasoning = delta.get('reasoning_content', '')
                     # 收集 tool_calls
@@ -838,8 +844,8 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         #     yield json.dumps({'need_title': True})
             # 整理收集到的 tool_calls
         full_content_str = ''.join(full_content)
-        if not tool_calls_buffer and '||DSML||' in full_content_str:
-            # logger.error('模型未按预期返回 tool_calls，而是输出了 DSML 文本，已阻止保存')
+        if not tool_calls_buffer and (use_tools or use_tavily) and looks_like_dsml(full_content_str):
+            logger.error('模型未按预期返回 tool_calls，而是输出了 DSML 文本，已阻止保存')
             update_task_status(task, 'failed', error='模型工具调用异常，请重试')
             yield json.dumps({'error': '工具调用失败，请重试或关闭高级功能'})
             return

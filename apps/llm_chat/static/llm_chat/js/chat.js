@@ -250,7 +250,7 @@ async function sendMessage() {
         const resp = await fetch('/chat/new/', { method: 'POST' });
         const data = await resp.json();
         if (!data.conversation_id) {
-            alert('创建新对话失败，请刷新页面重试');
+            toast('创建新对话失败，请刷新页面重试', 'error');
             return;
         }
         sendingConversationId = data.conversation_id;

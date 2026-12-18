@@ -23,7 +23,7 @@
                 <button id="toggle-sidebar" class="btn-toggle">隐藏</button>
             </div>
         </aside>
-
+        <div class="content-area">
         <main class="main-chat">
             <div id="empty-state" class="empty-state">
                 <h2 class="empty-title">有什么可以帮你？</h2>
@@ -48,12 +48,14 @@
             <div class="params-content" id="params-content">
             </div>
         </aside>
+
+        <div id="loading-overlay" class="loading-overlay" style="display: none;">
+            <div class="loading-spinner"></div>
+        </div>
+        </div>
     </div>
 
-    <div id="loading-overlay" class="loading-overlay" style="display: none;">
-        <div class="loading-spinner"></div>
-    </div>
-
+    <script src="{% static 'js/toast.js' %}"></script>
     <script src="{% static 'llm_chat/js/chat.js' %}"></script>
     <script src="{% static 'llm_chat/js/chat-panel.js' %}"></script>
     <script src="{% static 'llm_chat/js/chat-search.js' %}"></script>

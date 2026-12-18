@@ -65,5 +65,6 @@
     <div class="modal-box" id="modal-box"></div>
 </div>
 
+<script src="{% static 'json/toast.js' %}"></script>
 <script src="{% static 'fault_tree/js/fault_tree.js' %}"></script>
 {% endblock %}

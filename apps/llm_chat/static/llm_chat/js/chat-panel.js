@@ -23,24 +23,6 @@ let panelRetryCount = 0;
 
 /* ---------------- 小工具 ---------------- */
 
-function panelToast(msg, type) {
-    let box = document.getElementById('chat-toast');
-    if (!box) {
-        box = document.createElement('div');
-        box.id = 'chat-toast';
-        box.className = 'chat-toast';
-        document.body.appendChild(box);
-    }
-    const item = document.createElement('div');
-    item.className = 'chat-toast-item' + (type ? ' ' + type : '');
-    item.textContent = msg;
-    box.appendChild(item);
-    setTimeout(function () {
-        item.classList.add('out');
-        setTimeout(function () { item.remove(); }, 320);
-    }, 2600);
-}
-
 function panelSetSaveState(text, cls) {
     const el = document.getElementById('save-state');
     if (!el) return;
@@ -114,7 +96,7 @@ async function buildParamsPanel() {
         <div class="param-section-title" id="common-title">常用</div>
 
         <div class="param-group param-group-inline" id="row-web-search">
-            <label>联网搜索</label>
+            <label>原生搜索</label>
             <div class="toggle-switch">
                 <input type="checkbox" id="web-search-toggle">
                 <label for="web-search-toggle" class="toggle-label"></label>
@@ -233,7 +215,7 @@ function panelBindEvents() {
                 if (tavily && tavily.checked) {
                     tavily.checked = false;
                     panelMarkDirty('tavily_search_enabled', false);
-                    panelToast('已切换到原生联网搜索（两种联网不能同时开）');
+                    toast('已切换到原生联网搜索（两种联网不能同时开）');
                 }
             }
             panelMarkDirty('web_search_enabled', webSearch.checked);
@@ -249,7 +231,7 @@ function panelBindEvents() {
                 if (ws && ws.checked) {
                     ws.checked = false;
                     panelMarkDirty('web_search_enabled', false);
-                    panelToast('已切换到 Tavily 搜索（两种联网不能同时开）');
+                    toast('已切换到 Tavily 搜索（两种联网不能同时开）');
                 }
             }
             panelMarkDirty('tavily_search_enabled', tavily.checked);
@@ -422,7 +404,7 @@ async function panelFlushSave(targetConvId) {
                 pendingPatch = {};
                 panelRetryCount = 0;
                 panelSetSaveState('已在别处修改，已刷新', 'warn');
-                panelToast('配置已在别处修改，已为你刷新', 'warn');
+                toast('配置已在别处修改，已为你刷新', 'warn');
                 return true;
             }
             if (!resp.ok) throw new Error('save failed: ' + resp.status);
@@ -482,9 +464,9 @@ async function panelResetConfig() {
         pendingPatch = {};
         panelApplyConfig(data.config);
         panelSetSaveState('已保存', 'ok');
-        panelToast('已恢复默认设置');
+        toast('已恢复默认设置');
     } catch (e) {
-        panelToast('恢复默认设置失败，请重试', 'warn');
+        toast('恢复默认设置失败，请重试', 'warn');
     } finally {
         if (btn) btn.disabled = false;
     }
@@ -508,7 +490,7 @@ function onConfigConflict(payload) {
     pendingPatch = {};
     if (payload && payload.config) panelApplyConfig(payload.config);
     panelSetSaveState('已在别处修改，已刷新', 'warn');
-    panelToast('配置已在别处修改，已刷新，请重新发送', 'warn');
+    toast('配置已在别处修改，已刷新，请重新发送', 'warn');
 }
 
 function onSendSucceededWithPatch() {

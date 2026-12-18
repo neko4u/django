@@ -390,13 +390,13 @@ async function submitComment() {
         input.value = '';
         loadComments(STATE.selectedNodeId);
     } catch (e) {
-        alert('提交失败: ' + e.message);
+        toast('提交失败: ' + e.message, 'error');
     }
 }
 
 // ==================== 建造节点 ====================
 function openCreateNodeModal() {
-    if (!STATE.currentDocId) { alert('请先选择一个文档'); return; }
+    if (!STATE.currentDocId) { toast('请先选择一个文档', 'info'); return; }
     showModal('新建节点', `
         <label>标题</label><input type="text" id="node-title" placeholder="节点标题">
         <label>内容</label><div class="editor-toolbar">
@@ -416,12 +416,12 @@ function openCreateNodeModal() {
         const rich = document.getElementById('editor-rich');
         const source = document.getElementById('editor-source');
         const content = source.style.display === 'none' ? rich.innerHTML : source.value;
-        if (!title) { alert('请输入标题'); return; }
+        if (!title) { toast('请输入标题', 'info'); return; }
         try {
             await apiPost('api/nodes/create/', { doc_id: STATE.currentDocId, title: title, content: content, pos_x: Math.random() * 400, pos_y: Math.random() * 300 });
             closeModal();
             loadGraph(STATE.currentDocId);
-        } catch (e) { alert('创建失败: ' + e.message); }
+        } catch (e) { toast('创建失败: ' + e.message, 'error'); }
     });
 }
 
@@ -447,12 +447,12 @@ function openEditNodeModal(nodeId) {
         const rich = document.getElementById('editor-rich');
         const source = document.getElementById('editor-source');
         const content = source.style.display === 'none' ? rich.innerHTML : source.value;
-        if (!title) { alert('请输入标题'); return; }
+        if (!title) { toast('请输入标题', 'info'); return; }
         try {
             await apiPut(`api/nodes/${nodeId}/update/`, { title: title, content: content });
             closeModal();
             loadGraph(STATE.currentDocId);
-        } catch (e) { alert('更新失败: ' + e.message); }
+        } catch (e) { toast('更新失败: ' + e.message, 'error'); }
     });
 }
 
@@ -500,7 +500,7 @@ async function deleteNode(nodeId) {
         await apiDelete(`api/nodes/${nodeId}/delete/`);
         if (STATE.selectedNodeId == nodeId) STATE.selectedNodeId = null;
         loadGraph(STATE.currentDocId);
-    } catch (e) { alert('删除失败: ' + e.message); }
+    } catch (e) { toast('删除失败: ' + e.message, 'error'); }
 }
 
 async function deleteEdge(edgeId) {
@@ -508,7 +508,7 @@ async function deleteEdge(edgeId) {
     try {
         await apiDelete(`api/edges/${edgeId}/delete/`);
         loadGraph(STATE.currentDocId);
-    } catch (e) { alert('删除失败: ' + e.message); }
+    } catch (e) { toast('删除失败: ' + e.message, 'error'); }
 }
 
 function openEditEdgeModal(edgeId) {
@@ -522,12 +522,12 @@ function openEditEdgeModal(edgeId) {
             await apiPut(`api/edges/${edgeId}/update/`, { label: label });
             closeModal();
             loadGraph(STATE.currentDocId);
-        } catch (e) { alert('更新失败: ' + e.message); }
+        } catch (e) { toast('更新失败: ' + e.message, 'error'); }
     });
 }
 
 function openCreateEdgeModal() {
-    if (!STATE.currentDocId || STATE.nodes.length < 2) { alert('至少需要两个节点'); return; }
+    if (!STATE.currentDocId || STATE.nodes.length < 2) { toast('至少需要两个节点', 'info'); return; }
     const options = STATE.nodes.map(n => `<option value="${n.id}">[${n.id}] ${escHtml(n.title)}</option>`).join('');
     showModal('新建连线', `
         <label>源节点</label><select id="edge-source">${options}</select>
@@ -537,12 +537,12 @@ function openCreateEdgeModal() {
         const source = parseInt(document.getElementById('edge-source').value);
         const target = parseInt(document.getElementById('edge-target').value);
         const label = document.getElementById('edge-label').value.trim();
-        if (source === target) { alert('源和目标不能相同'); return; }
+        if (source === target) { toast('源和目标不能相同', 'info'); return; }
         try {
             await apiPost('api/edges/create/', { doc_id: STATE.currentDocId, source_node_id: source, target_node_id: target, label: label });
             closeModal();
             loadGraph(STATE.currentDocId);
-        } catch (e) { alert('创建失败: ' + e.message); }
+        } catch (e) { toast('创建失败: ' + e.message, 'error'); }
     });
 }
 
@@ -554,13 +554,13 @@ function openCreateDocModal() {
     `, async () => {
         const title = document.getElementById('doc-title').value.trim();
         const desc = document.getElementById('doc-desc').value.trim();
-        if (!title) { alert('请输入标题'); return; }
+        if (!title) { toast('请输入标题', 'info'); return; }
         try {
             const doc = await apiPost('api/docs/create/', { title: title, description: desc });
             closeModal();
             loadDocList();
             selectDoc(doc.id);
-        } catch (e) { alert('创建失败: ' + e.message); }
+        } catch (e) { toast('创建失败: ' + e.message, 'error'); }
     });
 }
 
