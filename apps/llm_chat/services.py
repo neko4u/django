@@ -646,8 +646,16 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
             % _now_bj.strftime('%Y年%m月%d日')
         ) + '\n\n' + system_prompt
 
+        # 本地工具（Tavily / tools）：也给个软上限，减少无谓的多轮搜索
+        if use_tavily or use_tools:
+            system_prompt += (
+                '\n\n【搜索约束】最多 3 轮搜索（一轮里可以并行多条 query）；'
+                '信息够用就直接作答，不要为同一个问题反复搜索，也不要把工具调用写成任何文本标记。'
+            )
+
         # 原生联网：给个软上限，避免一问打十几次 deep_search（延迟和 token 都翻倍）
         if native_search:
+
             system_prompt += (
                 '\n\n【搜索约束】本轮最多执行 %d 次搜索或读链接；'
                 '信息够用就直接作答，不要为同一个问题反复搜索。' % NATIVE_SEARCH_MAX_STEPS
@@ -843,7 +851,8 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                                     tc_acc['function']['arguments'] += tc_delta['function']['arguments']
                     if reasoning:
                         full_reasoning.append(reasoning)
-                        yield json.dumps({'reasoning': reasoning})  # 向前端发送思考内容
+                        if native.get('thinking'):
+                            yield json.dumps({'reasoning': reasoning})  # 仅在「深度思考」开关开启时向前端发送思考内容
                     if cache.get(stop_key):
                         update_task_status(task, 'failed', error='用户停止生成')
                         yield json.dumps({'stopped': True})
@@ -968,6 +977,13 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                 # 关键：每一轮都声明 tools，模型要再搜就给结构化 tool_calls，而不是写 DSML 文本
                 next_payload['tools'] = tools
                 next_payload['tool_choice'] = 'auto'
+                if round_no >= MAX_TOOL_ROUNDS:
+                    # 最后一轮：明确要求直接作答，别让模型还想继续搜
+                    next_payload['messages'] = messages + [{
+                        'role': 'system',
+                        'content': '【系统】搜索次数已用完，请立刻基于以上已搜索到的信息写出最终答案，不要再调用任何工具。',
+                    }]
+
                 try:
                     next_resp = requests.post(
                         f'{provider.base_url.rstrip("/")}/chat/completions',
@@ -983,12 +999,14 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                 except Exception as e:
                     update_task_status(task, 'failed', error=str(e))
                     yield json.dumps({'error': f'工具调用后请求失败: {str(e)}'})
-            return
+                    return
 
                 round_content = []
                 round_tool_calls = {}
                 round_usage = None
                 round_dsml = False
+                round_finish = None
+
                 for line in next_resp.iter_lines():
                     if not line:
                         continue
@@ -1005,6 +1023,8 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                         choices = data.get('choices')
                         if not choices:
                             continue
+                        if choices[0].get('finish_reason'):
+                            round_finish = choices[0]['finish_reason']
                         delta = choices[0]['delta']
                         content = delta.get('content', '')
                         if content:
@@ -1064,6 +1084,16 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                     yield json.dumps({'error': '模型工具调用异常，请重试'})
                     return
 
+                if not round_text.strip():
+                    # 空回答：多半是触发了服务端内容过滤（finish_reason=content_filter），别落库一条空消息
+                    logger.warning('工具第 %s 轮没有返回正文（finish_reason=%s，会话 %s）', round_no, round_finish, conversation_id)
+                    update_task_status(task, 'failed', error='本轮无正文输出（finish_reason=%s）' % round_finish)
+                    if round_finish == 'content_filter':
+                        yield json.dumps({'error': '回答被服务端内容安全策略拦截（content_filter），换个问法再试'})
+                    else:
+                        yield json.dumps({'error': '模型这一轮没有返回正文，请重试'})
+                    return
+
                 final_content = round_content
                 break
 
@@ -1090,7 +1120,7 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
 
         else:
             assistant_content = ''.join(full_content)
-            assistant_reasoning = ''.join(full_reasoning)
+            assistant_reasoning = ''.join(full_reasoning) if native.get('thinking') else ''
 
             Message.objects.create(
                 conversation=conv,
