@@ -983,9 +983,9 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                 except Exception as e:
                     update_task_status(task, 'failed', error=str(e))
                     yield json.dumps({'error': f'工具调用后请求失败: {str(e)}'})
-                    return
+            return
 
-round_content = []
+                round_content = []
                 round_tool_calls = {}
                 round_usage = None
                 round_dsml = False
