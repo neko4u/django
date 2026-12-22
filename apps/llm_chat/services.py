@@ -914,84 +914,119 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         # logger.info('DEBUG full_content: %s', ''.join(full_content))
 
         if tool_calls:
-            # logger.info('DEBUG: tool_calls detected, executing tools...')
-            # ------- 有工具调用 -------
-            # 1. 将 assistant 消息（带 tool_calls）加入历史
-            messages.append({
-                "role": "assistant",
-                "content": None,
-                "tool_calls": tool_calls
-            })
+            # ------- 有工具调用：多轮循环 -------
+            # 【为什么必须循环、而且每一轮都要带 tools】
+            # 以前这里只发一次「第二轮」请求，且不带 tools。系统提示词鼓励模型「多次搜索（2-10 次）」，
+            # 模型在第二轮还想再搜时发现没有 tools 可用，就把调用写进正文成了 DSML 文本
+            # （<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="tavily_search">…），
+            # 前端把它当最终回答渲染、也落了库 —— 这就是 DSML 泄漏的根因。
+            # 现在：每一轮都声明 tools，最多 MAX_TOOL_ROUNDS 轮；轮内若仍出现 DSML 文本直接拦截。
+            MAX_TOOL_ROUNDS = 4
+            round_no = 0
+            final_content = []
+            final_usage = None
 
-            # 2. 执行每个工具，并将结果以 role=tool 追加
-            for tc in tool_calls:
-                func_name = tc['function']['name']
-                try:
-                    arguments = json.loads(tc['function']['arguments'])
-                except (json.JSONDecodeError, KeyError):
-                    arguments = {}
-                try:
-                    result = ToolManager.execute_tool(func_name, arguments)
-                except Exception as e:
-                    result = {"error": str(e)}
+            while True:
+                round_no += 1
+                # 1. 将 assistant 消息（带 tool_calls）加入历史
                 messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc['id'],
-                    "content": json.dumps(result, ensure_ascii=False)
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": tool_calls
                 })
 
-            # 3. 第二次流式请求，不带 tools，让 LLM 基于工具结果生成最终回答
-            second_payload = {
-                'model': config.model_name,
-                'messages': messages,
-                'temperature': config.temperature,
-                'max_tokens': effective_max_tokens,
-                'top_p': config.top_p,
-                'presence_penalty': config.presence_penalty,
-                'frequency_penalty': config.frequency_penalty,
-                'stream': True,
-                'stream_options': {'include_usage': True},
-            }
-            try:
-                # logger.info('DEBUG: second_payload messages count: %d', len(messages))
-                second_resp = requests.post(
-                    f'{provider.base_url.rstrip("/")}/chat/completions',
-                    headers={
-                        'Content-Type': 'application/json',
-                        'Authorization': f'Bearer {provider.api_key}',
-                    },
-                    json=second_payload,
-                    stream=True,
-                    timeout=90
-                )
-                second_resp.raise_for_status()
-            except Exception as e:
-                update_task_status(task, 'failed', error=str(e))
-                yield json.dumps({'error': f'工具调用后请求失败: {str(e)}'})
-                return
 
-            final_content = []
-            second_usage = None
-            for line in second_resp.iter_lines():
-                if not line:
-                    continue
-                line = line.decode('utf-8')
-                if line.startswith('data: '):
+                # 2. 执行每个工具，并将结果以 role=tool 追加
+                for tc in tool_calls:
+                    func_name = tc['function']['name']
+                    try:
+                        arguments = json.loads(tc['function']['arguments'])
+                    except (json.JSONDecodeError, KeyError):
+                        arguments = {}
+                    try:
+                        result = ToolManager.execute_tool(func_name, arguments)
+                    except Exception as e:
+                        result = {"error": str(e)}
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc['id'],
+                        "content": json.dumps(result, ensure_ascii=False)
+                    })
+
+                # 3. 下一轮流式请求：每一轮都声明 tools，模型要再搜就给结构化 tool_calls
+                next_payload = {
+                    'model': config.model_name,
+                    'messages': messages,
+                    'temperature': config.temperature,
+                    'max_tokens': effective_max_tokens,
+                    'top_p': config.top_p,
+                    'presence_penalty': config.presence_penalty,
+                    'frequency_penalty': config.frequency_penalty,
+                    'stream': True,
+                    'stream_options': {'include_usage': True},
+                }
+                # 关键：每一轮都声明 tools，模型要再搜就给结构化 tool_calls，而不是写 DSML 文本
+                next_payload['tools'] = tools
+                next_payload['tool_choice'] = 'auto'
+                try:
+                    next_resp = requests.post(
+                        f'{provider.base_url.rstrip("/")}/chat/completions',
+                        headers={
+                            'Content-Type': 'application/json',
+                            'Authorization': f'Bearer {provider.api_key}',
+                        },
+                        json=next_payload,
+                        stream=True,
+                        timeout=90
+                    )
+                    next_resp.raise_for_status()
+                except Exception as e:
+                    update_task_status(task, 'failed', error=str(e))
+                    yield json.dumps({'error': f'工具调用后请求失败: {str(e)}'})
+                    return
+
+round_content = []
+                round_tool_calls = {}
+                round_usage = None
+                round_dsml = False
+                for line in next_resp.iter_lines():
+                    if not line:
+                        continue
+                    line = line.decode('utf-8')
+                    if not line.startswith('data: '):
+                        continue
                     data_str = line[6:]
                     if data_str == '[DONE]':
                         break
                     try:
                         data = json.loads(data_str)
                         if 'usage' in data:
-                            second_usage = data['usage']
+                            round_usage = data['usage']
                         choices = data.get('choices')
                         if not choices:
                             continue
                         delta = choices[0]['delta']
                         content = delta.get('content', '')
                         if content:
-                            final_content.append(content)
-                            yield json.dumps({'content': content})
+                            round_content.append(content)
+                            if not round_dsml and 'DSML' in content and looks_like_dsml(''.join(round_content)):
+                                round_dsml = True
+                                yield json.dumps({'reset': True})
+                            if not round_dsml:
+                                yield json.dumps({'content': content})
+                        for tc_delta in (delta.get('tool_calls') or []):
+                            idx = tc_delta.get('index', 0)
+                            if idx not in round_tool_calls:
+                                round_tool_calls[idx] = {
+                                    'id': tc_delta.get('id', '') or '',
+                                    'type': 'function',
+                                    'function': {'name': '', 'arguments': ''},
+                                }
+                            fn = tc_delta.get('function') or {}
+                            if fn.get('name'):
+                                round_tool_calls[idx]['function']['name'] += fn['name']
+                            if fn.get('arguments'):
+                                round_tool_calls[idx]['function']['arguments'] += fn['arguments']
                         if cache.get(stop_key):
                             update_task_status(task, 'failed', error='用户停止生成')
                             yield json.dumps({'stopped': True})
@@ -999,20 +1034,54 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                     except (json.JSONDecodeError, KeyError):
                         continue
 
-            # 保存第二次生成的 assistant 消息
+                if round_usage:
+                    final_usage = round_usage
+
+                round_text = ''.join(round_content)
+                next_calls = [v for k, v in sorted(round_tool_calls.items())]
+                if round_dsml and not next_calls:
+                    # 同一轮里模型把调用写成了文本：解析回来当 tool_calls 用
+                    parsed_calls = parse_dsml_tool_calls(round_text)
+                    if parsed_calls:
+                        next_calls = parsed_calls
+                        round_dsml = False
+                if next_calls and round_no < MAX_TOOL_ROUNDS:
+                    tool_calls = next_calls
+                    continue
+                if next_calls and round_no >= MAX_TOOL_ROUNDS:
+                    # 到轮次上限还在要工具：不再执行，拿本轮正文收尾；没有正文就明确报错
+                    if round_text.strip():
+                        final_content = round_content
+                        break
+                    update_task_status(task, 'failed', error='工具调用轮次超过上限')
+                    yield json.dumps({'error': '搜索轮次过多，已停止，请把问题拆小一点再试'})
+                    return
+
+                if looks_like_dsml(round_text):
+                    # 极端兜底：模型仍把调用写成了文本。不展示给用户、也不落库
+                    logger.error('工具第 %s 轮回答里出现 DSML 文本，已拦截（会话 %s）', round_no, conversation_id)
+                    update_task_status(task, 'failed', error='模型工具调用异常，请重试')
+                    yield json.dumps({'error': '模型工具调用异常，请重试'})
+                    return
+
+                final_content = round_content
+                break
+
+            # 保存最终生成的 assistant 消息
             final_assistant = ''.join(final_content)
-            if second_usage:
-                native_blocks['usage'] = usage_summary(second_usage)
+            if final_usage:
+                native_blocks['usage'] = usage_summary(final_usage)
             Message.objects.create(
                 conversation=conv,
                 role='assistant',
                 content=final_assistant,
                 model_name=config.model_name,
-                prompt_tokens=second_usage.get('prompt_tokens', 0) if second_usage else 0,
-                completion_tokens=second_usage.get('completion_tokens', 0) if second_usage else 0,
-                total_tokens=second_usage.get('total_tokens', 0) if second_usage else 0,
+                prompt_tokens=final_usage.get('prompt_tokens', 0) if final_usage else 0,
+                completion_tokens=final_usage.get('completion_tokens', 0) if final_usage else 0,
+                total_tokens=final_usage.get('total_tokens', 0) if final_usage else 0,
                 blocks=strip_blocks_for_storage(native_blocks)
             )
+
 
             update_task_status(task, 'completed')
             if untitled:
