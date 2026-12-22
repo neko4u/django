@@ -286,11 +286,51 @@ def extract_server_title(raw):
 def looks_like_dsml(text):
     """模型偶尔把工具调用写成了文本（<｜｜DSML｜｜ calls>…）。
 
-    竖线有全角（U+FF5C）和半角两种写法，统一成半角再判断。
+    容忍三种写法：全角竖线 ｜、半角竖线 |、以及中间被塞进空格（< | | DSML | |）的情况。
+    做法：各种竖线统一成 |、去掉所有空白/零宽字符，再看有没有 |DSML|。
     """
-    if not text:
+    if not text or 'DSML' not in text:
         return False
-    return '||DSML||' in text.replace('｜', '|')
+    norm = text.replace('｜', '|').replace('\uffe8', '|').replace('\u2502', '|').replace('\u2758', '|')
+    norm = re.sub(r'[\s\u200b\u200c\u200d\u2060\ufeff]+', '', norm)
+    return '|DSML|' in norm
+
+
+_DSML_INVOKE_RE = re.compile(r'invoke\s+name="([^"]+)"\s*>(.*?)</[^>]*invoke\s*>', re.S)
+_DSML_PARAM_RE = re.compile(
+    r'parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?\s*>(.*?)</[^>]*parameter\s*>', re.S)
+
+
+def parse_dsml_tool_calls(text):
+    """把写成文本的 DSML 工具调用解析回 OpenAI 风格的 tool_calls（解析不出来返回 []）。"""
+    calls = []
+    if not text:
+        return calls
+    for i, m in enumerate(_DSML_INVOKE_RE.finditer(text)):
+        name = (m.group(1) or '').strip()
+        if not name:
+            continue
+        args = {}
+        for pm in _DSML_PARAM_RE.finditer(m.group(2) or ''):
+            pname = (pm.group(1) or '').strip()
+            is_str = (pm.group(2) or 'true') == 'true'
+            raw = (pm.group(3) or '').strip()
+            if is_str:
+                args[pname] = raw
+            else:
+                try:
+                    args[pname] = int(raw)
+                except ValueError:
+                    try:
+                        args[pname] = float(raw)
+                    except ValueError:
+                        args[pname] = raw
+        calls.append({
+            'id': 'dsml_call_%d' % i,
+            'type': 'function',
+            'function': {'name': name, 'arguments': json.dumps(args, ensure_ascii=False)},
+        })
+    return calls
 
 
 def usage_summary(usage):
@@ -729,6 +769,7 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         usage_info = None
         native_blocks = {'server_tool_calls': [], 'annotations': []}
         server_title = None
+        dsml_detected = False
         stop_key = f'stop_flag:{conversation_id}'
 
 
@@ -771,13 +812,14 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
                     content = delta.get('content', '')
                     if content:
                         full_content.append(content)
-                        # 模型把工具调用写成 <｜｜DSML｜｜…> 文本时立刻停：别推给前端，也别落库
-                        if 'DSML' in content and (use_tools or use_tavily) and looks_like_dsml(''.join(full_content)):
-                            logger.error('流式内容里出现 DSML 工具调用文本，已中断（会话 %s）', conversation_id)
-                            update_task_status(task, 'failed', error='模型工具调用异常，请重试')
-                            yield json.dumps({'error': '工具调用异常，请重试或关闭高级功能'})
-                            return
-                        yield json.dumps({'content': content})
+                        # 模型偶尔把工具调用写成 <｜｜DSML｜｜…> 文本（而不是结构化 tool_calls）：
+                        # 识别到就让前端清屏、停止推正文；流结束后解析回 tool_calls 继续执行
+                        if not dsml_detected and 'DSML' in content and (use_tools or use_tavily) and looks_like_dsml(''.join(full_content)):
+                            dsml_detected = True
+                            logger.warning('检测到 DSML 文本形式的工具调用，改为解析成 tool_calls 处理（会话 %s）', conversation_id)
+                            yield json.dumps({'reset': True})
+                        if not dsml_detected:
+                            yield json.dumps({'content': content})
                     reasoning = delta.get('reasoning_content', '')
                     # 收集 tool_calls
                     if 'tool_calls' in delta:
@@ -855,6 +897,13 @@ def send_message_stream(conversation_id, uid, user_message, enable_tool_calls=Fa
         #     yield json.dumps({'need_title': True})
             # 整理收集到的 tool_calls
         full_content_str = ''.join(full_content)
+        if dsml_detected and not tool_calls_buffer:
+            # 把漏成文本的 DSML 调用解析回标准 tool_calls，接着走工具执行流程
+            parsed_calls = parse_dsml_tool_calls(full_content_str)
+            if parsed_calls:
+                tool_calls_buffer = {i: c for i, c in enumerate(parsed_calls)}
+                logger.info('DSML 解析出 %d 个工具调用，继续执行（会话 %s）',
+                            len(parsed_calls), conversation_id)
         if not tool_calls_buffer and (use_tools or use_tavily) and looks_like_dsml(full_content_str):
             logger.error('模型未按预期返回 tool_calls，而是输出了 DSML 文本，已阻止保存')
             update_task_status(task, 'failed', error='模型工具调用异常，请重试')

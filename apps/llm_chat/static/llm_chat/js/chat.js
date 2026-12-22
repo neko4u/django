@@ -335,8 +335,16 @@ async function sendMessage() {
                             }
                             throw new Error(data.error);
                         }
+                        // 服务端要求清屏（DSML 文本被转成工具调用，等真正的回答）
+                        if (data.reset && currentConversationId === sendingConversationId) {
+                            assistantContent = '';
+                            const chatEl = document.getElementById('chat-messages');
+                            const lastAssistant = chatEl.querySelector('.message.assistant:last-child .content');
+                            if (lastAssistant) lastAssistant.innerHTML = '';
+                        }
                         // 用户停止
                         if (data.stopped) {
+
                             if (currentConversationId === sendingConversationId) {
                                 const chatEl = document.getElementById('chat-messages');
                                 const lastAssistant = chatEl.querySelector('.message.assistant:last-child .content');
