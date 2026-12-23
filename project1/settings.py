@@ -104,6 +104,7 @@ INSTALLED_APPS = [
     'apps.downloads',
     'apps.suadmin',
     'apps.rag',
+    'apps.toolbox',
 ]
 
 

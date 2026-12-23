@@ -140,5 +140,7 @@ urlpatterns = [
     path('', RedirectView.as_view(url='/flogin/')),
     #tool
     path('tool/trans/', login_views.toolTrans,name="toolTrans"),
+    #toolbox 工具类 APP 接口
+    path('api/toolbox/', include('apps.toolbox.urls')),
 ]
 
